@@ -1,7 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, Mesh, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute } from 'three/webgpu';
 import { storage, instanceIndex } from 'three/tsl';
-import { MeshBVH, SAH } from '/src/index.js';
 import * as head from '/src/webgpu/index.js';
 import * as ref from '/@ref/src/webgpu/index.js';
 
@@ -29,7 +28,6 @@ const SCENES = {
 	knot() {
 
 		const geometry = new TorusKnotGeometry( 1, 0.35, 2048, 256 );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		return new Mesh( geometry );
 
 	},
@@ -56,7 +54,6 @@ const SCENES = {
 
 		const geometry = new BufferGeometry();
 		geometry.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		return new Mesh( geometry );
 
 	},
@@ -66,7 +63,6 @@ const SCENES = {
 
 		const root = new Group();
 		const geometry = new TorusKnotGeometry( 1, 0.35, 512, 32 );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		for ( let i = 0; i < 100; i ++ ) {
 
 			const mesh = new Mesh( geometry );
@@ -129,12 +125,13 @@ function makeRays( kind, box ) {
 
 }
 
-// one dispatch traces every ray and writes whether it hit and at what distance
+// one dispatch traces every ray and writes whether it hit, at what distance and a sum of the rest
+// of the hit, so all of it is computed and compared
 function makeKernel( lib, data, rays, anyHit ) {
 
 	const { wgslTagFn, wgslTagCode, rayStruct, rayIntersectionResultStruct } = lib;
 	const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
-	const outputAttribute = new StorageBufferAttribute( RAY_COUNT * 2, 1 );
+	const outputAttribute = new StorageBufferAttribute( RAY_COUNT * 3, 1 );
 	const output = storage( outputAttribute, 'float' );
 	const shader = wgslTagFn/* wgsl */`
 		fn runRay( id: u32 ) -> void {
@@ -148,8 +145,9 @@ function makeKernel( lib, data, rays, anyHit ) {
 
 			var hit: ${ rayIntersectionResultStruct };
 			${ anyHit ? wgslTagCode`hit.didHit = ${ data.fns.raycastAnyHit }( ray );` : wgslTagCode`${ data.fns.raycastFirstHit }( ray, &hit );` }
-			${ output }[ id * 2u ] = f32( hit.didHit );
-			${ output }[ id * 2u + 1u ] = hit.dist;
+			${ output }[ id * 3u ] = f32( hit.didHit );
+			${ output }[ id * 3u + 1u ] = hit.dist;
+			${ output }[ id * 3u + 2u ] = dot( hit.normal, vec3f( 1.0, 2.0, 4.0 ) ) + 8.0 * hit.side + dot( hit.barycoord, vec3f( 16.0, 32.0, 64.0 ) );
 
 		}
 	`;
@@ -217,10 +215,14 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ) }
 			let hits = 0;
 			for ( let i = 0; i < RAY_COUNT; i ++ ) {
 
-				const didHit = results.ref[ 2 * i ];
-				const dist = results.ref[ 2 * i + 1 ];
+				const didHit = results.ref[ 3 * i ];
+				const dist = results.ref[ 3 * i + 1 ];
 				hits += didHit;
-				if ( didHit !== results.head[ 2 * i ] || Math.abs( dist - results.head[ 2 * i + 1 ] ) > 1e-4 * Math.max( 1, dist ) ) {
+				if (
+					didHit !== results.head[ 3 * i ] ||
+					Math.abs( dist - results.head[ 3 * i + 1 ] ) > 1e-4 * Math.max( 1, dist ) ||
+					Math.abs( results.ref[ 3 * i + 2 ] - results.head[ 3 * i + 2 ] ) > 1e-2
+				) {
 
 					mismatches ++;
 
