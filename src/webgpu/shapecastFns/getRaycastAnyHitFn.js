@@ -27,10 +27,17 @@ export function getRaycastAnyHitFn( bvhData ) {
 		shapeStruct: rayStruct,
 
 		nodeDistanceFn: wgslTagFn/* wgsl */`
-			fn rayNodeDistanceAnyHit( ray: ${ rayStruct }, node: ${ bvhNodeStruct } ) -> vec4f {
+			fn rayNodeDistanceAnyHit( ray: ${ rayStruct }, node: ${ bvhNodeStruct } ) -> array<vec4f, 2> {
 
-				let dist = ${ rayNodeDistance }( ray, node ) * ${ scratchRayScalar };
-				return select( dist, vec4f( - 1.0 ), vec4<bool>( ray.maxDist > 0.0 ) & ( dist >= vec4f( ray.maxDist ) ) );
+				var dist = ${ rayNodeDistance }( ray, node );
+				for ( var h = 0; h < 2; h ++ ) {
+
+					let scaled = dist[ h ] * ${ scratchRayScalar };
+					dist[ h ] = select( scaled, vec4f( - 1.0 ), vec4<bool>( ray.maxDist > 0.0 ) & ( scaled >= vec4f( ray.maxDist ) ) );
+
+				}
+
+				return dist;
 
 			}
 		`,

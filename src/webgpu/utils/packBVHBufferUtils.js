@@ -4,19 +4,21 @@ import { DataUtils, Vector4 } from 'three';
 import { BYTES_PER_NODE, UINT32_PER_NODE } from '../../core/Constants.js';
 import { IS_LEAF } from '../../core/utils/nodeBufferUtils.js';
 
-// The GPU node is four wide and 64 bytes: the minimum of the bounds of its children, a word with
+// The GPU node is eight wide and 112 bytes: the minimum of the bounds of its children, a word with
 // the exponent of the quantization step of each axis, then the bounds of each child quantized to 8
 // bits per axis relative to them, as in "Efficient Incoherent Ray Traversal on GPUs Through
-// Compressed Wide BVHs" by Ylitie et al. A word holds one side of the four children: the minimums on
-// x, y and z, then the maximums. An unused child has a minimum above its maximum.
-// The children follow as four low words and four 16 bit high words. A child is 2 bits of kind, then
+// Compressed Wide BVHs" by Ylitie et al. Eight bytes hold one side of the eight children: the
+// minimums on x, y and z, then the maximums. An unused child has a minimum above its maximum.
+// The children follow as eight low words and eight 16 bit high words. A child is 2 bits of kind, then
 // its node index, its first triangle and triangle count, or its BLAS entry node and object index.
-export const GPU_BYTES_PER_NODE = 64;
+// "BOUNDS_OFFSET" is in bytes and the other offsets in words.
+export const NODE_WIDTH = 8;
+export const GPU_BYTES_PER_NODE = 112;
 const GPU_UINT32_PER_NODE = GPU_BYTES_PER_NODE / 4;
 const EXPONENTS_OFFSET = 3;
-const BOUNDS_OFFSET = 4;
-const CHILD_LOW_OFFSET = 10;
-const CHILD_HIGH_OFFSET = 14;
+const BOUNDS_OFFSET = 16;
+const CHILD_LOW_OFFSET = 16;
+const CHILD_HIGH_OFFSET = 24;
 const NODE_KIND = 0;
 const LEAF_KIND = 2;
 const TLAS_LEAF_KIND = 3;
@@ -34,9 +36,9 @@ const _child = { kind: 0, index: 0, data: 0 };
 // Returns how the binary tree of a root collapses into wide nodes with the lowest surface area
 // heuristic cost, which is the total surface area of the wide nodes, following "Efficient
 // Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs" by Ylitie et al. Entry
-// "4 * node + k - 1" is how many of the "k" child slots given to a node go to its left child, with
+// "8 * node + k - 1" is how many of the "k" child slots given to a node go to its left child, with
 // the rest going to its right child, or 0 if the node takes one slot as a wide node of its own.
-// Entry "4 * node" is the split of the four slots of the node as a wide node.
+// Entry "8 * node" is the split of the eight slots of the node as a wide node.
 const _collapseCache = /* @__PURE__ */ new WeakMap();
 function getCollapse( root ) {
 
@@ -51,8 +53,8 @@ function getCollapse( root ) {
 	const rootU32 = new Uint32Array( root );
 	const rootF32 = new Float32Array( root );
 	const nodeCount = root.byteLength / BYTES_PER_NODE;
-	const cost = new Float32Array( 4 * nodeCount );
-	const collapse = new Uint8Array( 4 * nodeCount );
+	const cost = new Float32Array( NODE_WIDTH * nodeCount );
+	const collapse = new Uint8Array( NODE_WIDTH * nodeCount );
 
 	// children follow their parent in the buffer so they are visited first
 	for ( let node = nodeCount - 1; node >= 0; node -- ) {
@@ -61,10 +63,10 @@ function getCollapse( root ) {
 		if ( IS_LEAF( n32 * 2, rootU16 ) ) continue;
 
 		// the cost of giving the children of the node "k" slots between them
-		const n4 = 4 * node;
-		const l4 = 4 * ( node + 1 );
-		const r4 = 4 * ( node + rootU32[ n32 + 6 ] );
-		for ( let k = 2; k <= 4; k ++ ) {
+		const n4 = NODE_WIDTH * node;
+		const l4 = NODE_WIDTH * ( node + 1 );
+		const r4 = NODE_WIDTH * ( node + rootU32[ n32 + 6 ] );
+		for ( let k = 2; k <= NODE_WIDTH; k ++ ) {
 
 			cost[ n4 + k - 1 ] = Infinity;
 			for ( let i = 1; i < k; i ++ ) {
@@ -85,11 +87,11 @@ function getCollapse( root ) {
 		const dx = rootF32[ n32 + 3 ] - rootF32[ n32 ];
 		const dy = rootF32[ n32 + 4 ] - rootF32[ n32 + 1 ];
 		const dz = rootF32[ n32 + 5 ] - rootF32[ n32 + 2 ];
-		cost[ n4 ] = dx * dy + dy * dz + dz * dx + cost[ n4 + 3 ];
-		collapse[ n4 ] = collapse[ n4 + 3 ];
+		cost[ n4 ] = dx * dy + dy * dz + dz * dx + cost[ n4 + NODE_WIDTH - 1 ];
+		collapse[ n4 ] = collapse[ n4 + NODE_WIDTH - 1 ];
 
 		// use fewer of the slots where that costs less
-		for ( let k = 2; k <= 4; k ++ ) {
+		for ( let k = 2; k <= NODE_WIDTH; k ++ ) {
 
 			if ( cost[ n4 + k - 2 ] <= cost[ n4 + k - 1 ] ) {
 
@@ -119,7 +121,7 @@ function collapseNode( rootU16, rootU32, collapse, node, slots ) {
 
 	} else {
 
-		fill( node, 4, collapse[ 4 * node ] );
+		fill( node, NODE_WIDTH, collapse[ NODE_WIDTH * node ] );
 
 	}
 
@@ -137,7 +139,7 @@ function collapseNode( rootU16, rootU32, collapse, node, slots ) {
 			const child = i === 0 ? node + 1 : node + rootU32[ node * UINT32_PER_NODE + 6 ];
 			const childSlots = i === 0 ? leftSlots : k - leftSlots;
 			const isSlot = childSlots === 1 || IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 );
-			fill( child, childSlots, isSlot ? 0 : collapse[ 4 * child + childSlots - 1 ] );
+			fill( child, childSlots, isSlot ? 0 : collapse[ NODE_WIDTH * child + childSlots - 1 ] );
 
 		}
 
@@ -165,12 +167,12 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 
 	function visit( node ) {
 
-		const slots = [ 0, 0, 0, 0 ];
+		const slots = new Array( NODE_WIDTH );
 		collapseNode( rootU16, rootU32, collapse, node, slots );
 		nodeCount ++;
 
 		let stackDepth = 0;
-		for ( let i = 0; i < 4; i ++ ) {
+		for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
 			const child = slots[ i ];
 			if ( child !== - 1 && ! IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
@@ -192,6 +194,7 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 // null to write only the bounds and leave the child data in place.
 function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
+	const targetU8 = new Uint8Array( target );
 	const targetU32 = new Uint32Array( target );
 	const targetF32 = new Float32Array( target );
 	const rootU16 = new Uint16Array( root );
@@ -210,11 +213,11 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 		const index = nodeWriteOffset ++;
 		const n32 = index * GPU_UINT32_PER_NODE;
-		const slots = [ 0, 0, 0, 0 ];
+		const slots = new Array( NODE_WIDTH );
 		collapseNode( rootU16, rootU32, collapse, node, slots );
 
 		// the leaf of an empty bvh has no bounds and is left unused
-		for ( let i = 0; i < 4; i ++ ) {
+		for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
 			const s32 = slots[ i ] * UINT32_PER_NODE;
 			if ( slots[ i ] !== - 1 && rootF32[ s32 ] > rootF32[ s32 + 3 ] ) {
@@ -230,7 +233,7 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 			let min = Infinity;
 			let max = - Infinity;
-			for ( let i = 0; i < 4; i ++ ) {
+			for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
 				if ( slots[ i ] === - 1 ) continue;
 
@@ -256,9 +259,7 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 			// round the bounds of each child outwards so they still contain it
 			const step = 2 ** exponent;
-			let quantizedMin = 0;
-			let quantizedMax = 0;
-			for ( let i = 0; i < 4; i ++ ) {
+			for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
 				let qMin = 255;
 				let qMax = 0;
@@ -274,21 +275,19 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 				}
 
-				quantizedMin |= qMin << ( 8 * i );
-				quantizedMax |= qMax << ( 8 * i );
+				targetU8[ n32 * 4 + BOUNDS_OFFSET + NODE_WIDTH * c + i ] = qMin;
+				targetU8[ n32 * 4 + BOUNDS_OFFSET + NODE_WIDTH * ( c + 3 ) + i ] = qMax;
 
 			}
 
 			targetF32[ n32 + c ] = min;
-			targetU32[ n32 + BOUNDS_OFFSET + c ] = quantizedMin;
-			targetU32[ n32 + BOUNDS_OFFSET + 3 + c ] = quantizedMax;
 			exponents |= ( exponent + 127 ) << ( 8 * c );
 
 		}
 
 		targetU32[ n32 + EXPONENTS_OFFSET ] = exponents;
 
-		for ( let i = 0; i < 4; i ++ ) {
+		for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
 			const child = slots[ i ];
 			let kind = NODE_KIND;

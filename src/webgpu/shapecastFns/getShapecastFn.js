@@ -1,7 +1,7 @@
 /** @import { StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { bvhNodeStruct, bvhNodeBoundsStruct, bvhChildBoundsStruct } from '../tsl/structs.js';
+import { bvhNodeStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
 import { BVH_STACK_DEPTH } from '../tsl/constants.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 
@@ -38,38 +38,22 @@ import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 // the flag of a leaf child, which the kind of a child becomes in the top bits of its second word
 const LEAF_FLAG = 0x80000000;
 
-// returns the bounds of the children of a node
-const childBounds = wgslTagFn/* wgsl */`
-	fn bvh_childBounds( node: ${ bvhNodeStruct } ) -> ${ bvhChildBoundsStruct } {
+// returns the bounds of one child of a node
+const childBox = wgslTagFn/* wgsl */`
+	fn bvh_childBox( node: ${ bvhNodeStruct }, i: u32 ) -> ${ bvhNodeBoundsStruct } {
 
 		// the quantization step of each axis is a power of two
 		let exponents = ( vec3u( node.exponents ) >> vec3u( 0u, 8u, 16u ) ) & vec3u( 0xffu );
 		let scale = bitcast<vec3f>( exponents << vec3u( 23u ) );
-
-		var result: ${ bvhChildBoundsStruct };
-		for ( var i = 0; i < 3; i ++ ) {
-
-			let quantizedMin = ( vec4u( node.bounds[ i ] ) >> vec4u( 0u, 8u, 16u, 24u ) ) & vec4u( 0xffu );
-			let quantizedMax = ( vec4u( node.bounds[ i + 3 ] ) >> vec4u( 0u, 8u, 16u, 24u ) ) & vec4u( 0xffu );
-			result.min[ i ] = vec4f( node.origin[ i ] ) + vec4f( quantizedMin ) * scale[ i ];
-			result.max[ i ] = vec4f( node.origin[ i ] ) + vec4f( quantizedMax ) * scale[ i ];
-
-		}
-
-		return result;
-
-	}
-`;
-
-// returns the bounds of one child
-const childBox = wgslTagFn/* wgsl */`
-	fn bvh_childBox( bounds: ${ bvhChildBoundsStruct }, i: u32 ) -> ${ bvhNodeBoundsStruct } {
+		let shift = 8u * ( i & 3u );
 
 		var result: ${ bvhNodeBoundsStruct };
-		for ( var c = 0; c < 3; c ++ ) {
+		for ( var c = 0u; c < 3u; c ++ ) {
 
-			result.min[ c ] = bounds.min[ c ][ i ];
-			result.max[ c ] = bounds.max[ c ][ i ];
+			let quantizedMin = ( node.bounds[ 2u * c + ( i >> 2u ) ] >> shift ) & 0xffu;
+			let quantizedMax = ( node.bounds[ 2u * c + 6u + ( i >> 2u ) ] >> shift ) & 0xffu;
+			result.min[ c ] = node.origin[ c ] + f32( quantizedMin ) * scale[ c ];
+			result.max[ c ] = node.origin[ c ] + f32( quantizedMax ) * scale[ c ];
 
 		}
 
@@ -77,6 +61,12 @@ const childBox = wgslTagFn/* wgsl */`
 
 	}
 `;
+
+// a sorting network for eight keys
+const SORT_SNIPPET = [
+	[ 0, 2 ], [ 1, 3 ], [ 4, 6 ], [ 5, 7 ], [ 0, 4 ], [ 1, 5 ], [ 2, 6 ], [ 3, 7 ], [ 0, 1 ], [ 2, 3 ],
+	[ 4, 5 ], [ 6, 7 ], [ 2, 4 ], [ 3, 5 ], [ 1, 4 ], [ 3, 6 ], [ 1, 2 ], [ 3, 4 ], [ 5, 6 ],
+].map( ( [ a, b ], i ) => `let s${ i } = min( keys[ ${ a } ], keys[ ${ b } ] ); keys[ ${ b } ] = max( keys[ ${ a } ], keys[ ${ b } ] ); keys[ ${ a } ] = s${ i };` ).join( '\n' );
 
 // Returns a child of a node as its node index, first triangle or BLAS entry node in x. y is 0 for a
 // node, or the leaf flags above the triangle count or object index.
@@ -149,27 +139,36 @@ export function getShapecastFn( bvhData, options ) {
 	const resultPtrSnippet = resultStruct ? wgslTagCode/* wgsl */`result: ptr<function, ${ resultStruct }>` : '';
 	const resultArg = resultStruct ? 'result' : '';
 
-	// The distance to the bounds of each child of a node, negative where they are not intersected
-	// and for the unused children. "nodeDistanceFn" reads the quantized bounds itself.
-	// prefixed so the names cannot shadow the callbacks
-	let boundsSnippet = '';
+	// The distance to the bounds of each child of a node, four per vector, negative where they are
+	// not intersected and for the unused children. "nodeDistanceFn" reads the quantized bounds itself.
+	// The names are prefixed so they cannot shadow the callbacks.
 	let distSnippet;
 	if ( nodeDistanceFn ) {
 
-		distSnippet = wgslTagCode/* wgsl */`${ nodeDistanceFn }( localShape, node, ${ resultArg } )`;
+		distSnippet = wgslTagCode/* wgsl */`let bvh_dist = ${ nodeDistanceFn }( localShape, node, ${ resultArg } );`;
 
 	} else {
 
-		const [ d0, d1, d2, d3 ] = [ 0, 1, 2, 3 ].map( i => boundsDistanceFn ?
-			wgslTagCode/* wgsl */`${ boundsDistanceFn }( localShape, ${ childBox }( bvh_bounds, ${ i } ), ${ resultArg } )` :
-			wgslTagCode/* wgsl */`f32( ${ intersectsBoundsFn }( localShape, ${ childBox }( bvh_bounds, ${ i } ), ${ resultArg } ) != 0u ) - 1.0`
-		);
+		const childDist = boundsDistanceFn ?
+			wgslTagCode/* wgsl */`${ boundsDistanceFn }( localShape, bvh_box, ${ resultArg } )` :
+			wgslTagCode/* wgsl */`f32( ${ intersectsBoundsFn }( localShape, bvh_box, ${ resultArg } ) != 0u ) - 1.0`;
 
-		boundsSnippet = wgslTagCode/* wgsl */`
-			let bvh_bounds = ${ childBounds }( node );
-			let bvh_used = bvh_bounds.min[ 0 ] <= bvh_bounds.max[ 0 ];
+		distSnippet = wgslTagCode/* wgsl */`
+			var bvh_dist: array<vec4f, 2>;
+			for ( var bvh_i = 0u; bvh_i < 8u; bvh_i ++ ) {
+
+				let bvh_box = ${ childBox }( node, bvh_i );
+				var bvh_d = - 1.0;
+				if ( bvh_box.min[ 0 ] <= bvh_box.max[ 0 ] ) {
+
+					bvh_d = ${ childDist };
+
+				}
+
+				bvh_dist[ bvh_i >> 2u ][ bvh_i & 3u ] = bvh_d;
+
+			}
 		`;
-		distSnippet = wgslTagCode/* wgsl */`select( vec4f( - 1.0 ), vec4f( ${ d0 }, ${ d1 }, ${ d2 }, ${ d3 } ), bvh_used )`;
 
 	}
 
@@ -186,12 +185,12 @@ export function getShapecastFn( bvhData, options ) {
 			var didHit = false;
 
 			// The child being traversed, starting at the root node. The stack holds one entry per
-			// node with children still to traverse: the node index above the low byte, which holds
-			// the number of those children less one and then their indices, nearest first.
+			// node with children still to traverse: the node index, then the number of those
+			// children less one in 3 bits below their indices, nearest first.
 			var isTLAS = true;
 			var current = vec2u( 0u );
 			var pointer: i32 = - 1;
-			var stack: array<u32, ${ BVH_STACK_DEPTH }>;
+			var stack: array<vec2u, ${ BVH_STACK_DEPTH }>;
 
 			var blasDidHit: bool = false;
 			var objectIndex: u32 = 0;
@@ -209,31 +208,45 @@ export function getShapecastFn( bvhData, options ) {
 
 					// test every child here
 					let node = ${ nodes }[ current.x ];
-					${ boundsSnippet }
-					let dist = ${ distSnippet };
+					${ distSnippet }
 
 					// Sort the children by distance, with the index of each child in the low bits of
 					// its key. The children that are not intersected sort last.
 					const SKIP = 0xffffffffu;
-					let keys = select( vec4u( SKIP ), ( bitcast<vec4u>( dist ) & vec4u( 0xfffffffcu ) ) | vec4u( 0u, 1u, 2u, 3u ), dist >= vec4f( 0.0 ) );
-					let lo = min( keys.xz, keys.yw );
-					let hi = max( keys.xz, keys.yw );
-					let mid = vec2u( max( lo.x, lo.y ), min( hi.x, hi.y ) );
-					let sorted = vec4u( min( lo.x, lo.y ), min( mid.x, mid.y ), max( mid.x, mid.y ), max( hi.x, hi.y ) );
+					var keys: array<u32, 8>;
+					var count = 0u;
+					for ( var h = 0u; h < 2u; h ++ ) {
+
+						let isHit = bvh_dist[ h ] >= vec4f( 0.0 );
+						let k = select( vec4u( SKIP ), ( bitcast<vec4u>( bvh_dist[ h ] ) & vec4u( 0xfffffff8u ) ) | ( vec4u( 0u, 1u, 2u, 3u ) + 4u * h ), isHit );
+						keys[ 4u * h ] = k.x;
+						keys[ 4u * h + 1u ] = k.y;
+						keys[ 4u * h + 2u ] = k.z;
+						keys[ 4u * h + 3u ] = k.w;
+						count += dot( vec4u( isHit ), vec4u( 1u ) );
+
+					}
+
+					${ SORT_SNIPPET }
 
 					// traverse the nearest child next and leave the others on the stack
-					let count = dot( vec4u( sorted != vec4u( SKIP ) ), vec4u( 1u ) );
 					if ( count > 0u ) {
 
 						if ( count > 1u ) {
 
-							let others = sorted.yzw & vec3u( 3u );
+							var others = count - 2u;
+							for ( var i = 1u; i < 8u; i ++ ) {
+
+								others |= ( keys[ i ] & 7u ) << ( 3u * i );
+
+							}
+
 							pointer = pointer + 1;
-							stack[ pointer ] = ( current.x << 8u ) | ( others.z << 6u ) | ( others.y << 4u ) | ( others.x << 2u ) | ( count - 2u );
+							stack[ pointer ] = vec2u( current.x, others );
 
 						}
 
-						current = ${ getChild }( node, sorted.x & 3u );
+						current = ${ getChild }( node, keys[ 0 ] & 7u );
 						continue;
 
 					}
@@ -317,14 +330,14 @@ export function getShapecastFn( bvhData, options ) {
 
 				// take the next nearest child of the node on top of the stack
 				let entry = stack[ pointer ];
-				current = ${ getChild }( ${ nodes }[ entry >> 8u ], ( entry >> 2u ) & 3u );
-				if ( ( entry & 3u ) == 0u ) {
+				current = ${ getChild }( ${ nodes }[ entry.x ], ( entry.y >> 3u ) & 7u );
+				if ( ( entry.y & 7u ) == 0u ) {
 
 					pointer = pointer - 1;
 
 				} else {
 
-					stack[ pointer ] = ( entry & 0xffffff00u ) | ( ( entry >> 2u ) & 0x3cu ) | ( ( entry & 3u ) - 1u );
+					stack[ pointer ].y = ( ( entry.y >> 6u ) << 3u ) | ( ( entry.y & 7u ) - 1u );
 
 				}
 

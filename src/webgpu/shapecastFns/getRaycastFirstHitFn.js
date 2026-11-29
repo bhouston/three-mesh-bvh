@@ -27,7 +27,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 		resultStruct: rayIntersectionResultStruct,
 
 		nodeDistanceFn: wgslTagFn/* wgsl */`
-			fn rayNodeDistance( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> vec4f {
+			fn rayNodeDistance( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> array<vec4f, 2> {
 
 				// skip the bounds beyond the end of the ray or the closest hit so far
 				var limit = select( 3.402823e38, ray.maxDist, ray.maxDist > 0.0 );
@@ -37,8 +37,15 @@ export function getRaycastFirstHitFn( bvhData ) {
 
 				}
 
-				let dist = ${ rayNodeDistance }( ray, node ) * ${ scratchRayScalar };
-				return select( dist, vec4f( - 1.0 ), dist >= vec4f( limit ) );
+				var dist = ${ rayNodeDistance }( ray, node );
+				for ( var h = 0; h < 2; h ++ ) {
+
+					let scaled = dist[ h ] * ${ scratchRayScalar };
+					dist[ h ] = select( scaled, vec4f( - 1.0 ), scaled >= vec4f( limit ) );
+
+				}
+
+				return dist;
 
 			}
 		`,
