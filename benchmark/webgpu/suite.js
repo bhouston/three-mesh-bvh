@@ -1,4 +1,4 @@
-import { Box3, Group, InstancedMesh, Matrix4, Mesh, TorusKnotGeometry, Vector3 } from 'three';
+import { Box3, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, Mesh, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute } from 'three/webgpu';
 import { storage, instanceIndex } from 'three/tsl';
 import { MeshBVH, SAH } from '/src/index.js';
@@ -29,6 +29,33 @@ const SCENES = {
 	knot() {
 
 		const geometry = new TorusKnotGeometry( 1, 0.35, 2048, 256 );
+		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
+		return new Mesh( geometry );
+
+	},
+
+	// one deeper, irregular BLAS: 1M triangles of varied size, densest at the center
+	debris() {
+
+		const rand = randomGenerator( 7 );
+		const count = 2 ** 20;
+		const positions = new Float32Array( count * 9 );
+		const center = new Vector3();
+		for ( let i = 0; i < count; i ++ ) {
+
+			center.set( rand() - 0.5, rand() - 0.5, rand() - 0.5 ).normalize().multiplyScalar( 10 * rand() ** 3 );
+
+			const size = 0.002 * 50 ** rand();
+			for ( let j = 0; j < 9; j ++ ) {
+
+				positions[ i * 9 + j ] = center.getComponent( j % 3 ) + ( rand() - 0.5 ) * size;
+
+			}
+
+		}
+
+		const geometry = new BufferGeometry();
+		geometry.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
 		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		return new Mesh( geometry );
 
