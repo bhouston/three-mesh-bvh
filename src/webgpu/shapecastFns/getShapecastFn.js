@@ -5,36 +5,6 @@ import { bvhNodeStruct, bvhNodeBoundsStruct, bvhChildBoundsStruct } from '../tsl
 import { BVH_STACK_DEPTH } from '../tsl/constants.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 
-/**
- * Builds a WGSL shapecast function that traverses the TLAS and per-cluster BLAS in a single
- * merged stack/loop for a custom shape type. The returned function signature is:
- * `fn name( shape: ShapeStruct[, result: ptr<function, ResultStruct>] ) -> bool`
- *
- * @private
- * @param {BVHComputeData} bvhData - The compute data whose storage buffers are referenced.
- * @param {Object} options
- * @param {string} [options.name] - Function name. Defaults to a random identifier.
- * @param {StructTypeNode} options.shapeStruct - TSL struct or definition describing the query shape.
- * @param {StructTypeNode|null} [options.resultStruct] - TSL struct for the accumulated result, or null.
- * @param {Function|null} [options.prefixFn] - function node that runs before the bvh traversal - useful for resetting or initializing necessary module variables.
- * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds.
- * @param {Function|null} [options.boundsDistanceFn] - function node returning the distance from the shape to a BVH node's bounds, or
- * a negative value if they are not intersected. Replaces `intersectsBoundsFn` and traverses the nearest bounds first.
- * @param {Function|null} [options.nodeDistanceFn] - function node returning the `boundsDistanceFn` distances to the bounds of the four
- * children of a `BVHNode` as a `vec4f`, negative for an unused child. Replaces `boundsDistanceFn` where the tests can be vectorized
- * or made against the quantized bounds.
- * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
- * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
- * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
- * Returns `NOT_INTERSECTED` (0), `INTERSECTED` (1), or `STOP_TRAVERSAL` (3, a hit that ends the entire traversal
- * after running `transformResultFn` and `resetShapeFn`). Boolean returns remain supported: false misses and true hits without stopping.
- * @param {Function|null} [options.transformShapeFn] - function node that transforms the shape into object local space.
- * Returns whether to traverse the object. When returning false the shape and any per-object state must be left
- * untouched, since `resetShapeFn` is not called for a skipped object.
- * @param {Function|null} [options.transformResultFn] - function node that transforms a hit result back to world space.
- * @param {Function|null} [options.resetShapeFn] - function node called after each BLAS traversal to reset any per-object state set by `transformShapeFn`.
- * @returns {Function} TSL function node for the traversal.
- */
 // the flag of a leaf child, which the kind of a child becomes in the top bits of its second word
 const LEAF_FLAG = 0x80000000;
 
@@ -92,6 +62,36 @@ const getChild = wgslTagFn/* wgsl */`
 	}
 `;
 
+/**
+ * Builds a WGSL shapecast function that traverses the TLAS and per-cluster BLAS in a single
+ * merged stack/loop for a custom shape type. The returned function signature is:
+ * `fn name( shape: ShapeStruct[, result: ptr<function, ResultStruct>] ) -> bool`
+ *
+ * @private
+ * @param {BVHComputeData} bvhData - The compute data whose storage buffers are referenced.
+ * @param {Object} options
+ * @param {string} [options.name] - Function name. Defaults to a random identifier.
+ * @param {StructTypeNode} options.shapeStruct - TSL struct or definition describing the query shape.
+ * @param {StructTypeNode|null} [options.resultStruct] - TSL struct for the accumulated result, or null.
+ * @param {Function|null} [options.prefixFn] - function node that runs before the bvh traversal - useful for resetting or initializing necessary module variables.
+ * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds.
+ * @param {Function|null} [options.boundsDistanceFn] - function node returning the distance from the shape to a BVH node's bounds, or
+ * a negative value if they are not intersected. Replaces `intersectsBoundsFn` and traverses the nearest bounds first.
+ * @param {Function|null} [options.nodeDistanceFn] - function node returning the `boundsDistanceFn` distances to the bounds of the four
+ * children of a `BVHNode` as a `vec4f`, negative for an unused child. Replaces `boundsDistanceFn` where the tests can be vectorized
+ * or made against the quantized bounds.
+ * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
+ * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
+ * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
+ * Returns `NOT_INTERSECTED` (0), `INTERSECTED` (1), or `STOP_TRAVERSAL` (3, a hit that ends the entire traversal
+ * after running `transformResultFn` and `resetShapeFn`). Boolean returns remain supported: false misses and true hits without stopping.
+ * @param {Function|null} [options.transformShapeFn] - function node that transforms the shape into object local space.
+ * Returns whether to traverse the object. When returning false the shape and any per-object state must be left
+ * untouched, since `resetShapeFn` is not called for a skipped object.
+ * @param {Function|null} [options.transformResultFn] - function node that transforms a hit result back to world space.
+ * @param {Function|null} [options.resetShapeFn] - function node called after each BLAS traversal to reset any per-object state set by `transformShapeFn`.
+ * @returns {Function} TSL function node for the traversal.
+ */
 export function getShapecastFn( bvhData, options ) {
 
 	// TODO: test with and verify use with TSL Fn - both passing them as arguments,
