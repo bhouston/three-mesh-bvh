@@ -1,22 +1,30 @@
 /** @import { StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { DataUtils, Vector4 } from 'three';
-import { BYTES_PER_NODE, UINT32_PER_NODE, IS_LEAFNODE_FLAG } from '../../core/Constants.js';
-import { IS_LEAF, LEFT_NODE, RIGHT_NODE } from '../../core/utils/nodeBufferUtils.js';
+import { BYTES_PER_NODE, UINT32_PER_NODE } from '../../core/Constants.js';
+import { IS_LEAF } from '../../core/utils/nodeBufferUtils.js';
 
-// the GPU node: both children's bounds, then the right child offset or triangle offset, then the
-// split axis or leaf count, padded to 64 bytes
-export const GPU_BYTES_PER_NODE = 64;
-export const GPU_UINT32_PER_NODE = GPU_BYTES_PER_NODE / 4;
+// The GPU node is four wide: the bounds of up to four children, stored per axis as the minimum of
+// each child on x, y and z and then the maximums, followed by two words per child.
+// The first word is the child's node index, a leaf's first triangle, or the BLAS entry node of a
+// TLAS leaf. The second is 0 for a node, or the leaf flags with the triangle count or object index.
+export const GPU_BYTES_PER_NODE = 128;
+const GPU_UINT32_PER_NODE = GPU_BYTES_PER_NODE / 4;
+const CHILD_DATA_OFFSET = 24;
+const LEAF_FLAG = 0x80000000;
+const TLAS_LEAF_FLAG = 0xC0000000;
+
+// an unused child is a leaf without triangles, which the traversal skips
+const EMPTY_CHILD = LEAF_FLAG;
 
 // scratch
 const _def = /* @__PURE__ */ new Vector4();
 const _vec = /* @__PURE__ */ new Vector4();
 const _defArray = [ 0, 0, 0, 0 ];
 
-// writes the bounds of a source node into "target" at float offset "t32", turning the
+// writes the bounds of a source node as child "i" of the GPU node at float offset "n32", turning the
 // [ Infinity, - Infinity ] bounds of an empty leaf into [ 1, - 1 ] so the GPU never enters it
-function writeBounds( rootF32, srcNode, targetF32, t32 ) {
+function writeBounds( rootF32, srcNode, targetF32, n32, i ) {
 
 	const r32 = srcNode * UINT32_PER_NODE;
 	for ( let c = 0; c < 3; c ++ ) {
@@ -25,13 +33,13 @@ function writeBounds( rootF32, srcNode, targetF32, t32 ) {
 		const vMax = rootF32[ r32 + c + 3 ];
 		if ( vMin > vMax ) {
 
-			targetF32[ t32 + c ] = 1;
-			targetF32[ t32 + c + 3 ] = - 1;
+			targetF32[ n32 + 4 * c + i ] = 1;
+			targetF32[ n32 + 4 * c + i + 12 ] = - 1;
 
 		} else {
 
-			targetF32[ t32 + c ] = vMin;
-			targetF32[ t32 + c + 3 ] = vMax;
+			targetF32[ n32 + 4 * c + i ] = vMin;
+			targetF32[ n32 + 4 * c + i + 12 ] = vMax;
 
 		}
 
@@ -39,12 +47,228 @@ function writeBounds( rootF32, srcNode, targetF32, t32 ) {
 
 }
 
-// writes both children's bounds of an internal source node into the GPU node at "n32"
-function writeChildBounds( rootF32, rootU32, srcNode, targetF32, n32 ) {
+// Returns how the binary tree of a root collapses into wide nodes with the lowest surface area
+// heuristic cost, which is the total surface area of the wide nodes, following "Efficient
+// Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs" by Ylitie et al. Entry
+// "4 * node + k - 1" is how many of the "k" child slots given to a node go to its left child, with
+// the rest going to its right child, or 0 if the node takes one slot as a wide node of its own.
+// Entry "4 * node" is the split of the four slots of the node as a wide node.
+const _collapseCache = /* @__PURE__ */ new WeakMap();
+function getCollapse( root ) {
 
-	const r32 = srcNode * UINT32_PER_NODE;
-	writeBounds( rootF32, srcNode + 1, targetF32, n32 );
-	writeBounds( rootF32, srcNode + rootU32[ r32 + 6 ], targetF32, n32 + 6 );
+	// cached so a tree packs into the same nodes after a refit changes its bounds
+	if ( _collapseCache.has( root ) ) {
+
+		return _collapseCache.get( root );
+
+	}
+
+	const rootU16 = new Uint16Array( root );
+	const rootU32 = new Uint32Array( root );
+	const rootF32 = new Float32Array( root );
+	const nodeCount = root.byteLength / BYTES_PER_NODE;
+	const cost = new Float32Array( 4 * nodeCount );
+	const collapse = new Uint8Array( 4 * nodeCount );
+
+	// children follow their parent in the buffer so they are visited first
+	for ( let node = nodeCount - 1; node >= 0; node -- ) {
+
+		const n32 = node * UINT32_PER_NODE;
+		if ( IS_LEAF( n32 * 2, rootU16 ) ) continue;
+
+		// the cost of giving the children of the node "k" slots between them
+		const n4 = 4 * node;
+		const l4 = 4 * ( node + 1 );
+		const r4 = 4 * ( node + rootU32[ n32 + 6 ] );
+		for ( let k = 2; k <= 4; k ++ ) {
+
+			cost[ n4 + k - 1 ] = Infinity;
+			for ( let i = 1; i < k; i ++ ) {
+
+				const c = cost[ l4 + i - 1 ] + cost[ r4 + k - i - 1 ];
+				if ( c < cost[ n4 + k - 1 ] ) {
+
+					cost[ n4 + k - 1 ] = c;
+					collapse[ n4 + k - 1 ] = i;
+
+				}
+
+			}
+
+		}
+
+		// the cost of the node as a wide node
+		const dx = rootF32[ n32 + 3 ] - rootF32[ n32 ];
+		const dy = rootF32[ n32 + 4 ] - rootF32[ n32 + 1 ];
+		const dz = rootF32[ n32 + 5 ] - rootF32[ n32 + 2 ];
+		cost[ n4 ] = dx * dy + dy * dz + dz * dx + cost[ n4 + 3 ];
+		collapse[ n4 ] = collapse[ n4 + 3 ];
+
+		// use fewer of the slots where that costs less
+		for ( let k = 2; k <= 4; k ++ ) {
+
+			if ( cost[ n4 + k - 2 ] <= cost[ n4 + k - 1 ] ) {
+
+				cost[ n4 + k - 1 ] = cost[ n4 + k - 2 ];
+				collapse[ n4 + k - 1 ] = k === 2 ? 0 : collapse[ n4 + k - 2 ];
+
+			}
+
+		}
+
+	}
+
+	_collapseCache.set( root, collapse );
+	return collapse;
+
+}
+
+// Writes the source nodes of the children of the wide node replacing "node" to "slots", and - 1 to
+// the unused slots. A leaf "node" becomes the only child.
+function collapseNode( rootU16, rootU32, collapse, node, slots ) {
+
+	let count = 0;
+	slots.fill( - 1 );
+	if ( IS_LEAF( node * UINT32_PER_NODE * 2, rootU16 ) ) {
+
+		slots[ 0 ] = node;
+
+	} else {
+
+		fill( node, 4, collapse[ 4 * node ] );
+
+	}
+
+	function fill( node, k, leftSlots ) {
+
+		if ( leftSlots === 0 ) {
+
+			slots[ count ++ ] = node;
+			return;
+
+		}
+
+		for ( let i = 0; i < 2; i ++ ) {
+
+			const child = i === 0 ? node + 1 : node + rootU32[ node * UINT32_PER_NODE + 6 ];
+			const childSlots = i === 0 ? leftSlots : k - leftSlots;
+			const isSlot = childSlots === 1 || IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 );
+			fill( child, childSlots, isSlot ? 0 : collapse[ 4 * child + childSlots - 1 ] );
+
+		}
+
+	}
+
+}
+
+/**
+ * Returns the number of wide nodes the subtree of binary node "node" packs into and the number of
+ * stack entries needed to traverse them, which is one per node above the child being traversed.
+ *
+ * @private
+ * @param {ArrayBuffer} root - A single BVH root's packed node buffer.
+ * @param {number} [node=0] - Node index of the subtree root.
+ * @returns {{nodeCount:number,stackDepth:number}}
+ */
+export function getPackedSubtreeInfo( root, node = 0 ) {
+
+	const rootU16 = new Uint16Array( root );
+	const rootU32 = new Uint32Array( root );
+	const collapse = getCollapse( root );
+	let nodeCount = 0;
+	const stackDepth = visit( node );
+	return { nodeCount, stackDepth };
+
+	function visit( node ) {
+
+		const slots = [ 0, 0, 0, 0 ];
+		collapseNode( rootU16, rootU32, collapse, node, slots );
+		nodeCount ++;
+
+		let stackDepth = 0;
+		for ( let i = 0; i < 4; i ++ ) {
+
+			const child = slots[ i ];
+			if ( child !== - 1 && ! IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
+
+				stackDepth = Math.max( stackDepth, 1 + visit( child ) );
+
+			}
+
+		}
+
+		return stackDepth;
+
+	}
+
+}
+
+// Packs the subtree of binary node "node" into wide nodes written depth first from node index
+// "nodeWriteOffset". "writeLeaf( child, targetU32, index )" writes the two words of a leaf child. Pass
+// null to write only the bounds and leave the child data in place.
+function packNodes( root, node, nodeWriteOffset, target, writeLeaf ) {
+
+	const targetU32 = new Uint32Array( target );
+	const targetF32 = new Float32Array( target );
+	const rootU16 = new Uint16Array( root );
+	const rootU32 = new Uint32Array( root );
+	const rootF32 = new Float32Array( root );
+	const collapse = getCollapse( root );
+	visit( node );
+
+	function visit( node ) {
+
+		const index = nodeWriteOffset ++;
+		const n32 = index * GPU_UINT32_PER_NODE;
+		const slots = [ 0, 0, 0, 0 ];
+		collapseNode( rootU16, rootU32, collapse, node, slots );
+		for ( let i = 0; i < 4; i ++ ) {
+
+			const child = slots[ i ];
+			const c32 = n32 + CHILD_DATA_OFFSET + 2 * i;
+			if ( child === - 1 ) {
+
+				for ( let c = 0; c < 3; c ++ ) {
+
+					targetF32[ n32 + 4 * c + i ] = 1;
+					targetF32[ n32 + 4 * c + i + 12 ] = - 1;
+
+				}
+
+				if ( writeLeaf ) {
+
+					targetU32[ c32 ] = 0;
+					targetU32[ c32 + 1 ] = EMPTY_CHILD;
+
+				}
+
+			} else if ( IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
+
+				writeBounds( rootF32, child, targetF32, n32, i );
+				if ( writeLeaf ) {
+
+					writeLeaf( child, targetU32, c32 );
+
+				}
+
+			} else {
+
+				writeBounds( rootF32, child, targetF32, n32, i );
+				const childIndex = visit( child );
+				if ( writeLeaf ) {
+
+					targetU32[ c32 ] = childIndex;
+					targetU32[ c32 + 1 ] = 0;
+
+				}
+
+			}
+
+		}
+
+		return index;
+
+	}
 
 }
 
@@ -70,8 +294,8 @@ function dereferenceIndex( indexAttr, indirectBuffer ) {
 }
 
 /**
- * Copies the packed nodes of the TLAS into the shared node buffer, encoding each leaf as a TLAS leaf
- * (`0xFF00` tag) from its `primitiveInfo` entry.
+ * Packs the TLAS into the shared node buffer, encoding each leaf as a TLAS leaf from its
+ * `primitiveInfo` entry.
  *
  * @private
  * @param {Object} bvh
@@ -83,83 +307,34 @@ function dereferenceIndex( indexAttr, indirectBuffer ) {
  */
 export function appendBVHData( bvh, primitiveInfo, nodeWriteOffset, target ) {
 
-	const targetU32 = new Uint32Array( target );
-	const targetF32 = new Float32Array( target );
+	const root = bvh._roots[ 0 ];
+	const rootU16 = new Uint16Array( root );
+	const rootU32 = new Uint32Array( root );
+	packNodes( root, 0, nodeWriteOffset, target, primitiveInfo && ( ( leaf, targetU32, index ) => {
 
-	bvh._roots.forEach( root => {
+		// an empty bvh produces a single primitiveless leaf with no primitiveInfo entry
+		const l32 = leaf * UINT32_PER_NODE;
+		if ( rootU16[ l32 * 2 + 14 ] === 0 ) {
 
-		const rootBuffer16 = new Uint16Array( root );
-		const rootBuffer32 = new Uint32Array( root );
-		const rootBufferF32 = new Float32Array( root );
-		for ( let i = 0, l = root.byteLength / BYTES_PER_NODE; i < l; i ++ ) {
-
-			const r32 = i * UINT32_PER_NODE;
-			const r16 = r32 * 2;
-			const n32 = nodeWriteOffset * GPU_UINT32_PER_NODE;
-			const isLeaf = IS_LEAF( r16, rootBuffer16 );
-
-			// write the children's bounds - a leaf's bounds are held by its parent
-			if ( ! isLeaf ) {
-
-				writeChildBounds( rootBufferF32, rootBuffer32, i, targetF32, n32 );
-
-			}
-
-			// a refit only moves bounds, so the node data written on the first pass remains valid
-			if ( primitiveInfo === null ) {
-
-				nodeWriteOffset ++;
-				continue;
-
-			}
-
-			if ( isLeaf ) {
-
-				// TLAS leaf - stores the object index (low 24 bits, tagged with
-				// 0xFF in the top byte) and the cluster subtree's absolute node offset, which the
-				// GPU enters directly as the BLAS entry node.
-				const offset = rootBuffer32[ r32 + 6 ];
-				const count = rootBuffer16[ r16 + 14 ];
-
-				// an empty bvh produces a single primitiveless leaf with no primitiveInfo entry; its
-				// degenerate bounds keep the GPU from traversing into it, so write an empty placeholder.
-				const { objectIndex, nodeOffset } = count === 0 ? { objectIndex: 0, nodeOffset: 0 } : primitiveInfo[ offset ];
-				if ( objectIndex > 0x00ffffff ) {
-
-					throw new Error( `packBVHBufferUtils: object index ${ objectIndex } exceeds the 24-bit TLAS leaf limit.` );
-
-				}
-
-				targetU32[ n32 + 12 ] = nodeOffset;
-				targetU32[ n32 + 13 ] = 0xFF000000 | ( objectIndex & 0x00ffffff );
-
-			} else {
-
-				targetU32[ n32 + 12 ] = rootBuffer32[ r32 + 6 ];
-				targetU32[ n32 + 13 ] = rootBuffer32[ r32 + 7 ];
-
-			}
-
-			nodeWriteOffset ++;
+			targetU32[ index ] = 0;
+			targetU32[ index + 1 ] = EMPTY_CHILD;
+			return;
 
 		}
 
-	} );
+		// TLAS leaf - stores the cluster subtree's node index, which the GPU enters directly as the
+		// BLAS entry node, and the object index in the low 24 bits.
+		const { objectIndex, nodeOffset } = primitiveInfo[ rootU32[ l32 + 6 ] ];
+		if ( objectIndex > 0x00ffffff ) {
 
-}
+			throw new Error( `packBVHBufferUtils: object index ${ objectIndex } exceeds the 24-bit TLAS leaf limit.` );
 
-/**
- * Counts the nodes in the contiguous (depth-first) subtree rooted at "nodeIndex". A subtree's node
- * count is `rightOffset + subtreeSize(rightChild)`, unwinding down the right spine.
- *
- * @private
- * @param {ArrayBuffer} root - A single BVH root's packed node buffer.
- * @param {number} nodeIndex - Node index (in node units) of the subtree root.
- * @returns {number}
- */
-export function getSubtreeNodeCount( root, nodeIndex ) {
+		}
 
-	return spanOf( new Uint16Array( root ), new Uint32Array( root ), nodeIndex );
+		targetU32[ index ] = nodeOffset;
+		targetU32[ index + 1 ] = TLAS_LEAF_FLAG | objectIndex;
+
+	} ) );
 
 }
 
@@ -191,112 +366,29 @@ export function getRootPrimitiveRange( root ) {
 
 }
 
-// exact contiguous span ( node count ) of the subtree rooted at "nodeIndex"
-function spanOf( rootBuffer16, rootBuffer32, nodeIndex ) {
-
-	const isLeaf = IS_LEAF( nodeIndex * UINT32_PER_NODE * 2, rootBuffer16 );
-	if ( isLeaf ) {
-
-		return 1;
-
-	}
-
-	const rightOffset = rootBuffer32[ nodeIndex * UINT32_PER_NODE + 6 ];
-	return rightOffset + spanOf( rootBuffer16, rootBuffer32, nodeIndex + rightOffset );
-
-}
-
 /**
- * Returns the number of nodes along the deepest root-to-leaf path of the subtree rooted at
- * node index "start". A lone leaf has a depth of 1.
- *
- * @private
- * @param {ArrayBuffer} root - A single BVH root's packed node buffer.
- * @param {number} start - Node index of the subtree root.
- * @returns {number}
- */
-export function getMaxNodeDepth( root, start = 0 ) {
-
-	const rootBuffer16 = new Uint16Array( root );
-	const rootBuffer32 = new Uint32Array( root );
-	let maxDepth = 0;
-
-	traverse( start * UINT32_PER_NODE, 1 );
-	return maxDepth;
-
-	function traverse( node, depth ) {
-
-		const n32 = node;
-		const n16 = node * 2;
-		const isLeaf = IS_LEAF( n16, rootBuffer16 );
-		if ( isLeaf ) {
-
-			maxDepth = Math.max( depth, maxDepth );
-
-		} else {
-
-			const right = RIGHT_NODE( n32, rootBuffer32 );
-			const left = LEFT_NODE( n32 );
-			traverse( left, depth + 1 );
-			traverse( right, depth + 1 );
-
-		}
-
-	}
-
-}
-
-/**
- * Copies a single contiguous subtree (`[ subtreeStart, subtreeStart + subtreeSize )`) of a BVH root
- * into the shared node buffer, rebasing leaf triangle offsets by "geometryOffset". Internal nodes'
- * child offsets are relative and so remain valid on the contiguous copy.
+ * Packs the subtree of a BVH root into the shared node buffer, rebasing leaf triangle offsets by
+ * "geometryOffset".
  *
  * @private
  * @param {ArrayBuffer} root - The BVH root's packed node buffer.
  * @param {number} subtreeStart - Node index of the subtree root.
- * @param {number} subtreeSize - Number of nodes in the subtree.
  * @param {number} geometryOffset - Triangle base added to leaf offsets.
  * @param {number} nodeWriteOffset - Node index in "target" to write the subtree root to.
  * @param {ArrayBuffer} target
  */
-export function appendBVHSubtree( root, subtreeStart, subtreeSize, geometryOffset, nodeWriteOffset, target ) {
+export function appendBVHSubtree( root, subtreeStart, geometryOffset, nodeWriteOffset, target ) {
 
-	const targetU16 = new Uint16Array( target );
-	const targetU32 = new Uint32Array( target );
-	const targetF32 = new Float32Array( target );
-	const rootBuffer16 = new Uint16Array( root );
-	const rootBuffer32 = new Uint32Array( root );
-	const rootBufferF32 = new Float32Array( root );
+	const rootU16 = new Uint16Array( root );
+	const rootU32 = new Uint32Array( root );
+	packNodes( root, subtreeStart, nodeWriteOffset, target, ( leaf, targetU32, index ) => {
 
-	for ( let k = 0; k < subtreeSize; k ++ ) {
+		// mesh leaf - rebase the triangle offset into the packed index buffer
+		const l32 = leaf * UINT32_PER_NODE;
+		targetU32[ index ] = rootU32[ l32 + 6 ] + geometryOffset;
+		targetU32[ index + 1 ] = LEAF_FLAG | rootU16[ l32 * 2 + 14 ];
 
-		const src = subtreeStart + k;
-		const r32 = src * UINT32_PER_NODE;
-		const r16 = r32 * 2;
-		const n32 = nodeWriteOffset * GPU_UINT32_PER_NODE;
-		const n16 = n32 * 2;
-
-		const isLeaf = IS_LEAF( r16, rootBuffer16 );
-		if ( isLeaf ) {
-
-			// mesh leaf ( 0xFFFF ) - rebase the triangle offset into the packed index buffer
-			targetU32[ n32 + 12 ] = rootBuffer32[ r32 + 6 ] + geometryOffset;
-			targetU16[ n16 + 26 ] = rootBuffer16[ r16 + 14 ];
-			targetU16[ n16 + 27 ] = IS_LEAFNODE_FLAG;
-
-		} else {
-
-			// internal node - the children's bounds are stored here and the right-child offset is
-			// relative, so it is valid as-is on the copy
-			writeChildBounds( rootBufferF32, rootBuffer32, src, targetF32, n32 );
-			targetU32[ n32 + 12 ] = rootBuffer32[ r32 + 6 ];
-			targetU32[ n32 + 13 ] = rootBuffer32[ r32 + 7 ];
-
-		}
-
-		nodeWriteOffset ++;
-
-	}
+	} );
 
 }
 
