@@ -23,6 +23,8 @@ import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
  * @param {Function|null} [options.nodeDistanceFn] - function node returning the `boundsDistanceFn` distances to the bounds of the four
  * children of a `BVHNode` as a `vec4f`, negative for an unused child. Replaces `boundsDistanceFn` where the tests can be vectorized
  * or made against the quantized bounds.
+ * @param {Function|null} [options.octantFn] - function node returning the octant the shape travels towards, with a bit set per
+ * negative axis, which orders the children of a node nearest first.
  * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
  * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
  * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
@@ -62,12 +64,6 @@ const childBox = wgslTagFn/* wgsl */`
 	}
 `;
 
-// a sorting network for eight keys
-const SORT_SNIPPET = [
-	[ 0, 2 ], [ 1, 3 ], [ 4, 6 ], [ 5, 7 ], [ 0, 4 ], [ 1, 5 ], [ 2, 6 ], [ 3, 7 ], [ 0, 1 ], [ 2, 3 ],
-	[ 4, 5 ], [ 6, 7 ], [ 2, 4 ], [ 3, 5 ], [ 1, 4 ], [ 3, 6 ], [ 1, 2 ], [ 3, 4 ], [ 5, 6 ],
-].map( ( [ a, b ], i ) => `let s${ i } = min( keys[ ${ a } ], keys[ ${ b } ] ); keys[ ${ b } ] = max( keys[ ${ a } ], keys[ ${ b } ] ); keys[ ${ a } ] = s${ i };` ).join( '\n' );
-
 // Returns a child of a node as its node index, first triangle or BLAS entry node in x. y is 0 for a
 // node, or the leaf flags above the triangle count or object index.
 const getChild = wgslTagFn/* wgsl */`
@@ -98,6 +94,7 @@ export function getShapecastFn( bvhData, options ) {
 		intersectsBoundsFn = null,
 		boundsDistanceFn = null,
 		nodeDistanceFn = null,
+		octantFn = null,
 		intersectRangeFn,
 		transformShapeFn = null,
 		transformResultFn = null,
@@ -172,6 +169,8 @@ export function getShapecastFn( bvhData, options ) {
 
 	}
 
+	const octantSnippet = octantFn ? wgslTagCode/* wgsl */`${ octantFn }( localShape )` : '0u';
+
 	// The TLAS and per-cluster BLAS are traversed with a single shared stack and loop. A thread
 	// inside a cluster's BLAS ( using its transformed localShape ) and a thread still in the TLAS
 	// run the same loop body, keeping SIMD lanes converged instead of recursing into a separate
@@ -185,12 +184,12 @@ export function getShapecastFn( bvhData, options ) {
 			var didHit = false;
 
 			// The child being traversed, starting at the root node. The stack holds one entry per
-			// node with children still to traverse: the node index, then the number of those
-			// children less one in 3 bits below their indices, nearest first.
+			// node with children still to traverse: the node index above a bit per child, in the
+			// order they are traversed.
 			var isTLAS = true;
 			var current = vec2u( 0u );
 			var pointer: i32 = - 1;
-			var stack: array<vec2u, ${ BVH_STACK_DEPTH }>;
+			var stack: array<u32, ${ BVH_STACK_DEPTH }>;
 
 			var blasDidHit: bool = false;
 			var objectIndex: u32 = 0;
@@ -210,43 +209,27 @@ export function getShapecastFn( bvhData, options ) {
 					let node = ${ nodes }[ current.x ];
 					${ distSnippet }
 
-					// Sort the children by distance, with the index of each child in the low bits of
-					// its key. The children that are not intersected sort last.
-					const SKIP = 0xffffffffu;
-					var keys: array<u32, 8>;
-					var count = 0u;
-					for ( var h = 0u; h < 2u; h ++ ) {
+					// The children are stored so that those a shape travelling towards octant 0 reaches
+					// first come first. Flipping the bits of a child index that are set in the octant
+					// of the shape gives the order for it, so permute the hit children into that order.
+					var hits = dot( vec4u( bvh_dist[ 0 ] >= vec4f( 0.0 ) ), vec4u( 1u, 2u, 4u, 8u ) ) | dot( vec4u( bvh_dist[ 1 ] >= vec4f( 0.0 ) ), vec4u( 16u, 32u, 64u, 128u ) );
+					let octant = ${ octantSnippet };
+					hits = select( hits, ( ( hits & 0x55u ) << 1u ) | ( ( hits >> 1u ) & 0x55u ), ( octant & 1u ) != 0u );
+					hits = select( hits, ( ( hits & 0x33u ) << 2u ) | ( ( hits >> 2u ) & 0x33u ), ( octant & 2u ) != 0u );
+					hits = select( hits, ( ( hits & 0x0fu ) << 4u ) | ( hits >> 4u ), ( octant & 4u ) != 0u );
 
-						let isHit = bvh_dist[ h ] >= vec4f( 0.0 );
-						let k = select( vec4u( SKIP ), ( bitcast<vec4u>( bvh_dist[ h ] ) & vec4u( 0xfffffff8u ) ) | ( vec4u( 0u, 1u, 2u, 3u ) + 4u * h ), isHit );
-						keys[ 4u * h ] = k.x;
-						keys[ 4u * h + 1u ] = k.y;
-						keys[ 4u * h + 2u ] = k.z;
-						keys[ 4u * h + 3u ] = k.w;
-						count += dot( vec4u( isHit ), vec4u( 1u ) );
+					// traverse the first child next and leave the others on the stack
+					if ( hits != 0u ) {
 
-					}
-
-					${ SORT_SNIPPET }
-
-					// traverse the nearest child next and leave the others on the stack
-					if ( count > 0u ) {
-
-						if ( count > 1u ) {
-
-							var others = count - 2u;
-							for ( var i = 1u; i < 8u; i ++ ) {
-
-								others |= ( keys[ i ] & 7u ) << ( 3u * i );
-
-							}
+						let others = hits & ( hits - 1u );
+						if ( others != 0u ) {
 
 							pointer = pointer + 1;
-							stack[ pointer ] = vec2u( current.x, others );
+							stack[ pointer ] = ( current.x << 8u ) | others;
 
 						}
 
-						current = ${ getChild }( node, keys[ 0 ] & 7u );
+						current = ${ getChild }( node, firstTrailingBit( hits ) ^ octant );
 						continue;
 
 					}
@@ -330,14 +313,15 @@ export function getShapecastFn( bvhData, options ) {
 
 				// take the next nearest child of the node on top of the stack
 				let entry = stack[ pointer ];
-				current = ${ getChild }( ${ nodes }[ entry.x ], ( entry.y >> 3u ) & 7u );
-				if ( ( entry.y & 7u ) == 0u ) {
+				let others = entry & ( entry - 1u ) & 0xffu;
+				current = ${ getChild }( ${ nodes }[ entry >> 8u ], firstTrailingBit( entry ) ^ ${ octantSnippet } );
+				if ( others == 0u ) {
 
 					pointer = pointer - 1;
 
 				} else {
 
-					stack[ pointer ].y = ( ( entry.y >> 6u ) << 3u ) | ( ( entry.y & 7u ) - 1u );
+					stack[ pointer ] = ( entry & 0xffffff00u ) | others;
 
 				}
 

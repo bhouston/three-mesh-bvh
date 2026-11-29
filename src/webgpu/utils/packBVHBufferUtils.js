@@ -189,6 +189,82 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 
 }
 
+// Reorders the children of a wide node so that those further along an axis are in the slots with
+// the bit of that axis set. A shape travelling towards the positive octant then reaches the children
+// roughly in slot order, and flipping the bits of its negative axes gives the order for any other,
+// as in "Efficient Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs" by Ylitie et al.
+// The assignment with the highest total score is found by dynamic programming over the sets of slots.
+const _center = [ 0, 0, 0 ];
+const _slotScore = new Float64Array( 1 << NODE_WIDTH );
+const _slotChoice = new Uint8Array( 1 << NODE_WIDTH );
+function orderSlots( rootF32, slots ) {
+
+	const children = slots.filter( child => child !== - 1 );
+	for ( let c = 0; c < 3; c ++ ) {
+
+		let min = Infinity;
+		let max = - Infinity;
+		children.forEach( child => {
+
+			min = Math.min( min, rootF32[ child * UINT32_PER_NODE + c ] );
+			max = Math.max( max, rootF32[ child * UINT32_PER_NODE + c + 3 ] );
+
+		} );
+		_center[ c ] = min + max;
+
+	}
+
+	// the best score of placing the first children in each set of as many slots, and the slot of the last of them
+	let bestSet = 0;
+	for ( let set = 1; set < 1 << NODE_WIDTH; set ++ ) {
+
+		let count = 0;
+		for ( let bits = set; bits; bits &= bits - 1 ) count ++;
+
+		_slotScore[ set ] = - Infinity;
+		if ( count > children.length ) continue;
+
+		const c32 = children[ count - 1 ] * UINT32_PER_NODE;
+		for ( let slot = 0; slot < NODE_WIDTH; slot ++ ) {
+
+			if ( ( set >> slot & 1 ) === 0 ) continue;
+
+			let score = _slotScore[ set ^ ( 1 << slot ) ];
+			for ( let c = 0; c < 3; c ++ ) {
+
+				const offset = rootF32[ c32 + c ] + rootF32[ c32 + c + 3 ] - _center[ c ];
+				score += ( slot >> c ) & 1 ? offset : - offset;
+
+			}
+
+			if ( score > _slotScore[ set ] ) {
+
+				_slotScore[ set ] = score;
+				_slotChoice[ set ] = slot;
+
+			}
+
+		}
+
+		if ( count === children.length && ( bestSet === 0 || _slotScore[ set ] > _slotScore[ bestSet ] ) ) {
+
+			bestSet = set;
+
+		}
+
+	}
+
+	slots.fill( - 1 );
+	for ( let i = children.length - 1; i >= 0; i -- ) {
+
+		const slot = _slotChoice[ bestSet ];
+		slots[ slot ] = children[ i ];
+		bestSet ^= 1 << slot;
+
+	}
+
+}
+
 // Packs the subtree of binary node "node" into wide nodes written depth first from node index
 // "nodeWriteOffset". "getLeaf( child, target )" sets the kind, index and data of a leaf child. Pass
 // null to write only the bounds and leave the child data in place.
@@ -215,6 +291,8 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 		const n32 = index * GPU_UINT32_PER_NODE;
 		const slots = new Array( NODE_WIDTH );
 		collapseNode( rootU16, rootU32, collapse, node, slots );
+
+		orderSlots( rootF32, slots );
 
 		// the leaf of an empty bvh has no bounds and is left unused
 		for ( let i = 0; i < NODE_WIDTH; i ++ ) {

@@ -49,6 +49,13 @@ export function getRaycastFirstHitFn( bvhData ) {
 
 			}
 		`,
+		octantFn: wgslTagFn/* wgsl */`
+			fn rayOctant( ray: ${ rayStruct } ) -> u32 {
+
+				return dot( vec3u( ray.direction < vec3f( 0.0 ) ), vec3u( 1u, 2u, 4u ) );
+
+			}
+		`,
 		intersectRangeFn: wgslTagFn/* wgsl */`
 			fn intersectRange( ray: ${ rayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> bool {
 
