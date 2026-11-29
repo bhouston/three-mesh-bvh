@@ -1,7 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, Mesh, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute } from 'three/webgpu';
 import { storage, instanceIndex } from 'three/tsl';
-import { MeshBVH, SAH } from '/src/index.js';
 import * as head from '/src/webgpu/index.js';
 import * as ref from '/@ref/src/webgpu/index.js';
 
@@ -29,7 +28,6 @@ const SCENES = {
 	knot() {
 
 		const geometry = new TorusKnotGeometry( 1, 0.35, 2048, 256 );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		return new Mesh( geometry );
 
 	},
@@ -56,7 +54,6 @@ const SCENES = {
 
 		const geometry = new BufferGeometry();
 		geometry.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		return new Mesh( geometry );
 
 	},
@@ -66,7 +63,6 @@ const SCENES = {
 
 		const root = new Group();
 		const geometry = new TorusKnotGeometry( 1, 0.35, 512, 32 );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		for ( let i = 0; i < 100; i ++ ) {
 
 			const mesh = new Mesh( geometry );
