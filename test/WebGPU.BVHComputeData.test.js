@@ -19,7 +19,7 @@ import {
 	Vector4,
 } from 'three';
 import { appendGeometryData, getAttributeLayout } from '../src/webgpu/utils/packBVHBufferUtils.js';
-import { CENTER, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
+import { CENTER, SAH, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
 import { runTestMatrix } from './utils.js';
 
 const attributes = {
@@ -399,6 +399,54 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 			}
 
 		} );
+
+	} );
+
+	it( 'packs every reference of a bvh built with "spatialSplits".', async () => {
+
+		// long, thin triangles that cross the bounds of each other, which a spatial split divides
+		let seed = 1;
+		const rand = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296;
+		const positions = [];
+		for ( let i = 0; i < 128; i ++ ) {
+
+			const a = [ rand(), rand(), rand() ];
+			const b = [ rand(), rand(), rand() ];
+			positions.push( ...a, ...b, ...b.map( v => v + 0.01 * rand() ) );
+
+		}
+
+		const geometry = new BufferGeometry();
+		geometry.setAttribute( 'position', new BufferAttribute( new Float32Array( positions ), 3 ) );
+		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH, targetLeafSize: 1, spatialSplits: true } );
+
+		const references = geometry.boundsTree._indirectBuffer;
+		expect( references.length ).toBeGreaterThan( 128 );
+		for ( const inlineTriangles of [ false, true ] ) {
+
+			const data = new BVHComputeData( new Mesh( geometry ), { attributes: { position: 'vec3f' }, inlineTriangles } );
+			await data.update();
+
+			// the index data holds the vertices of every reference in the order of the leaves
+			const [ { indexOffset, attributesOffset, primitiveCount } ] = data.getAllObjectInfo();
+			const buffer = inlineTriangles ? data.storage.triangles.value.array : data.storage.geometry.value.array;
+			expect( primitiveCount ).toBe( references.length );
+			expect( attributesOffset ).toBe( inlineTriangles ? 0 : 3 * references.length );
+			references.forEach( ( triangle, i ) => {
+
+				const indices = inlineTriangles ?
+					[ 3, 7, 11 ].map( w => buffer[ ( indexOffset + 3 * i ) * 4 + w ] ) :
+					[ ...buffer.slice( indexOffset + 3 * i, indexOffset + 3 * i + 3 ) ];
+				expect( indices ).toEqual( [ 3 * triangle, 3 * triangle + 1, 3 * triangle + 2 ] );
+
+			} );
+
+		}
+
+		// the option builds the generated bvh that way
+		const generated = new BVHComputeData( new Mesh( geometry.clone() ), { spatialSplits: true } );
+		await generated.update();
+		expect( generated.getAllObjectInfo()[ 0 ].primitiveCount ).toBe( references.length );
 
 	} );
 
