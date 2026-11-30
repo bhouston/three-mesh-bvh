@@ -3,6 +3,7 @@ import { getOptimalSplit } from './splitUtils.js';
 import { getLongestEdgeIndex } from '../../utils/ArrayBoxUtilities.js';
 import { BYTES_PER_NODE, UINT32_PER_NODE, IS_LEAFNODE_FLAG } from '../Constants.js';
 import { partition } from './sortUtils.js';
+import { buildSpatialTree } from './buildSpatialTree.js';
 
 const MAX_POINTER = Math.pow( 2, 32 );
 
@@ -146,6 +147,13 @@ export function buildTree( bvh, primitiveBounds, offset, count, options, loadRan
 }
 
 export function buildPackedTree( bvh, options ) {
+
+	if ( options.spatialSplits ) {
+
+		bvh._roots = [ buildSpatialTree( bvh, options ) ];
+		return;
+
+	}
 
 	// get the range of buffer data to construct / arrange
 	const rootRanges = bvh.getRootRanges( options.range );

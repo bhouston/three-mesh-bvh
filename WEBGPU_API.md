@@ -135,6 +135,13 @@ constructor(
 		// `storage.triangles`, which replaces the index data of
 		// `storage.geometry`.
 		inlineTriangles = false: boolean,
+
+		// When true, the automatically built BVHs of meshes and batched
+		// meshes use the `spatialSplits` option of [MeshBVH](MeshBVH). Ray
+		// queries are faster where large or thin triangles overlap, for a
+		// slower build and index data for every leaf that a part of a
+		// triangle lies in.
+		spatialSplits = false: boolean,
 	}
 )
 ```

@@ -85,6 +85,7 @@ export const DEFAULT_OPTIONS = {
 	setBoundingBox: true,
 	onProgress: null,
 	indirect: false,
+	spatialSplits: false,
 	verbose: true,
 	range: null,
 	[ SKIP_GENERATION ]: false,

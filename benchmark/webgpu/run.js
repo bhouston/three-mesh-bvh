@@ -1,10 +1,10 @@
 // Measures the WebGPU ray query throughput of the working tree against a git ref.
 //
-//   node benchmark/webgpu/run.js [--ref=master] [--seconds=5] [--rounds=2] [--out=results.json] [--inlineTriangles]
+//   node benchmark/webgpu/run.js [--ref=master] [--seconds=5] [--rounds=2] [--out=results.json] [--inlineTriangles] [--spatialSplits]
 //
 // "src/webgpu" of the ref is served beside the working tree, so both implementations trace the
-// same rays against the same scenes in one page. "--inlineTriangles" sets that option of
-// BVHComputeData, which a ref without it ignores. Requires a hardware WebGPU adapter.
+// same rays against the same scenes in one page. "--inlineTriangles" and "--spatialSplits" set those
+// options of BVHComputeData, which a ref without them ignores. Requires a hardware WebGPU adapter.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
@@ -78,7 +78,7 @@ async function main() {
 			seconds: Number( args.seconds || 5 ),
 			rounds: Number( args.rounds || 2 ),
 			scenes: args.scenes?.split( ',' ),
-			options: { inlineTriangles: 'inlineTriangles' in args },
+			options: { inlineTriangles: 'inlineTriangles' in args, spatialSplits: 'spatialSplits' in args },
 		} );
 		result.ref = execFileSync( GIT, [ 'rev-parse', ref ], { encoding: 'utf8' } ).trim();
 		result.head = execFileSync( GIT, [ 'rev-parse', 'HEAD' ], { encoding: 'utf8' } ).trim();
