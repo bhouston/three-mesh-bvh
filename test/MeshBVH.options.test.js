@@ -11,6 +11,7 @@ import {
 } from 'three';
 import {
 	MeshBVH,
+	SkinnedMeshBVH,
 	getBVHExtremes,
 	acceleratedRaycast,
 	validateBounds,
@@ -433,6 +434,13 @@ describe( 'Options', () => {
 	} );
 
 	describe( 'spatialSplits', () => {
+
+		it( 'rejects spatial splits for skinned meshes', () => {
+
+			expect( () => new SkinnedMeshBVH( mesh, { spatialSplits: true } ) ).toThrow( /only supported by MeshBVH/ );
+
+		} );
+
 
 		// long, thin triangles that cross the bounds of each other
 		function createSlivers() {

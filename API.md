@@ -297,7 +297,8 @@ constructor(
 		// than the triangle count, and the queries that visit every triangle,
 		// such as `shapecast`, can visit one more than once. The build is
 		// slower, and `refit` loses the benefit as it fits every leaf to the
-		// whole of its triangles. Only supported by `MeshBVH`.
+		// whole of its triangles. Only supported by `MeshBVH`;
+		// `ParallelMeshBVHWorker` and `SkinnedMeshBVH` do not support it.
 		spatialSplits = false: boolean,
 
 		// Log build progress to the console.

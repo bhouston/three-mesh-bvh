@@ -73,7 +73,8 @@ export function generateIndirectBuffer( ranges, useSharedArrayBuffer ) {
  * overlap. A triangle that straddles such a split is referenced by a leaf on each side of it, so the BVH is built
  * `indirect`, its indirect buffer is longer than the triangle count, and the queries that visit every triangle, such
  * as `shapecast`, can visit one more than once. The build is slower, and `refit` loses the benefit as it
- * fits every leaf to the whole of its triangles. Only supported by `MeshBVH`.
+ * fits every leaf to the whole of its triangles. Only supported by `MeshBVH`; `SkinnedMeshBVH` and
+ * `ParallelMeshBVHWorker` do not support it.
  * @param {boolean} [options.verbose=true] - Log build progress to the console.
  * @param {Function|null} [options.onProgress=null] - Called with a progress value in [0, 1] during build.
  * @param {Object|null} [options.range=null] - Restrict the BVH to a specific geometry group range.
