@@ -43,7 +43,7 @@ function computeSurfaceAreaAt( array, offset ) {
 
 }
 
-export function getOptimalSplit( nodeBoundingData, centroidBoundingData, primitiveBounds, offset, count, strategy ) {
+export function getOptimalSplit( nodeBoundingData, centroidBoundingData, primitiveBounds, offset, count, strategy, primitiveIntersectCost = PRIMITIVE_INTERSECT_COST ) {
 
 	let axis = - 1;
 	let pos = 0;
@@ -70,7 +70,7 @@ export function getOptimalSplit( nodeBoundingData, centroidBoundingData, primiti
 	} else if ( strategy === SAH ) {
 
 		const rootSurfaceArea = computeSurfaceArea( nodeBoundingData );
-		let bestCost = PRIMITIVE_INTERSECT_COST * count;
+		let bestCost = primitiveIntersectCost * count;
 
 		// iterate over all axes
 		const boundsOffset = primitiveBounds.offset || 0;
@@ -140,7 +140,7 @@ export function getOptimalSplit( nodeBoundingData, centroidBoundingData, primiti
 					const rightCount = count - leftCount;
 					const leftProb = computeSurfaceArea( leftBounds ) / rootSurfaceArea;
 					const rightProb = computeSurfaceAreaAt( sweepRightBounds, leftCount * 6 ) / rootSurfaceArea;
-					const cost = TRAVERSAL_COST + PRIMITIVE_INTERSECT_COST * (
+					const cost = TRAVERSAL_COST + primitiveIntersectCost * (
 						leftProb * leftCount + rightProb * rightCount
 					);
 
@@ -252,7 +252,7 @@ export function getOptimalSplit( nodeBoundingData, centroidBoundingData, primiti
 
 					}
 
-					const cost = TRAVERSAL_COST + PRIMITIVE_INTERSECT_COST * (
+					const cost = TRAVERSAL_COST + primitiveIntersectCost * (
 						leftProb * leftCount + rightProb * rightCount
 					);
 
