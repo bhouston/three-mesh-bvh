@@ -294,6 +294,15 @@ export function getShapecastFn( bvhData, options ) {
 
 						${ resetShapeSnippet }
 
+						// Nothing of the TLAS is left in most cases, and the traversal ends here. The
+						// rays of a group leave their objects at different steps, so resuming the TLAS
+						// below is done once per ray rather than once per group.
+						if ( tlasReset < 0 && tlasNgroup.y <= 0x00ffffffu && tlasTgroup.y == 0u ) {
+
+							break;
+
+						}
+
 						objectIndex = 0;
 						isTLAS = true;
 						localShape = shape;

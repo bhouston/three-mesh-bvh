@@ -45,12 +45,72 @@ const _defArray = [ 0, 0, 0, 0 ];
 // the rest going to its right child, or 0 if the node takes one slot as a wide node of its own.
 // Entry "8 * node" is the split of the eight slots of the node as a wide node.
 const _collapseCache = /* @__PURE__ */ new WeakMap();
+
+// The nodes of a root that subtrees are packed from, and where each was last packed. A subtree can
+// lie inside another, as where one object enters a BVH at its root and another at its clusters. Each
+// of these nodes is kept as a wide node of its own in every subtree around it, so an inner subtree
+// is the nodes the outer one packed for it: the two then share their nodes and, as the triangles
+// are packed in the order the nodes reference them, the one order of the triangles.
+const _subtreeRoots = /* @__PURE__ */ new WeakMap();
+const _noSubtreeRoots = { nodes: new Set(), signature: '', packed: new Map() };
+const FORCED_NODE = 0x80000000;
+
+/**
+ * Sets the nodes of a root that subtrees are packed from. Call it before the subtrees are measured
+ * with `getPackedSubtreeInfo` and packed.
+ *
+ * @private
+ * @param {ArrayBuffer} root - A single BVH root's packed node buffer.
+ * @param {Array<number>} nodes - Node indices of the subtree roots.
+ * @returns {Set<number>} The nodes that lie inside no other subtree, which are the ones to pack.
+ */
+export function setSubtreeRoots( root, nodes ) {
+
+	const rootU16 = new Uint16Array( root );
+	const rootU32 = new Uint32Array( root );
+	const sorted = [ ...new Set( nodes ) ].sort( ( a, b ) => a - b );
+	_subtreeRoots.set( root, { nodes: new Set( sorted ), signature: sorted.join(), packed: new Map() } );
+
+	// the nodes of a subtree follow its root, up to the last leaf down its right side
+	const outer = new Set();
+	let end = 0;
+	for ( const node of sorted ) {
+
+		if ( node < end ) continue;
+
+		outer.add( node );
+		end = node;
+		while ( ! IS_LEAF( end * UINT32_PER_NODE * 2, rootU16 ) ) end += rootU32[ end * UINT32_PER_NODE + 6 ];
+		end ++;
+
+	}
+
+	return outer;
+
+}
+
+/**
+ * Returns the index a subtree root was packed at by the subtree around it.
+ *
+ * @private
+ * @param {ArrayBuffer} root
+ * @param {number} node
+ * @returns {number}
+ */
+export function getPackedSubtreeIndex( root, node ) {
+
+	return _subtreeRoots.get( root ).packed.get( node );
+
+}
+
 function getCollapse( root ) {
 
 	// cached so a tree packs into the same nodes after a refit changes its bounds
-	if ( _collapseCache.has( root ) ) {
+	const subtreeRoots = _subtreeRoots.get( root ) || _noSubtreeRoots;
+	const cached = _collapseCache.get( root );
+	if ( cached && cached.signature === subtreeRoots.signature ) {
 
-		return _collapseCache.get( root );
+		return cached;
 
 	}
 
@@ -95,13 +155,13 @@ function getCollapse( root ) {
 		cost[ n4 ] = dx * dy + dy * dz + dz * dx + cost[ n4 + NODE_WIDTH - 1 ];
 		collapse[ n4 ] = collapse[ n4 + NODE_WIDTH - 1 ];
 
-		// use fewer of the slots where that costs less
+		// use fewer of the slots where that costs less, and one slot for the root of a subtree
 		for ( let k = 2; k <= NODE_WIDTH; k ++ ) {
 
-			if ( cost[ n4 + k - 2 ] <= cost[ n4 + k - 1 ] ) {
+			if ( cost[ n4 + k - 2 ] <= cost[ n4 + k - 1 ] || subtreeRoots.nodes.has( node ) ) {
 
 				cost[ n4 + k - 1 ] = cost[ n4 + k - 2 ];
-				collapse[ n4 + k - 1 ] = k === 2 ? 0 : collapse[ n4 + k - 2 ];
+				collapse[ n4 + k - 1 ] = k === 2 || subtreeRoots.nodes.has( node ) ? 0 : collapse[ n4 + k - 2 ];
 
 			}
 
@@ -109,8 +169,9 @@ function getCollapse( root ) {
 
 	}
 
-	_collapseCache.set( root, collapse );
-	return collapse;
+	const result = { collapse, signature: subtreeRoots.signature, subtreeRoots };
+	_collapseCache.set( root, result );
+	return result;
 
 }
 
@@ -118,7 +179,7 @@ function getCollapse( root ) {
 // leaf the range of its primitives. An unused slot has a source of - 1. The wide node replaces binary
 // node "node", or where "count" is not 0 it is a leaf of "node" with more primitives than a leaf of
 // the GPU node holds, which becomes a node of leaves with its bounds.
-function getChildren( rootU16, rootU32, collapse, node, start, count, slots, starts, counts ) {
+function getChildren( rootU16, rootU32, { collapse, subtreeRoots }, node, start, count, slots, starts, counts ) {
 
 	slots.fill( - 1 );
 	starts.fill( 0 );
@@ -159,6 +220,9 @@ function getChildren( rootU16, rootU32, collapse, node, start, count, slots, sta
 			starts[ i ] = rootU32[ c32 + 6 ];
 			counts[ i ] = rootU16[ c32 * 2 + 14 ];
 
+			// a leaf that is the root of a subtree inside this one is kept as a node of its own
+			if ( slots[ i ] !== node && subtreeRoots.nodes.has( slots[ i ] ) ) counts[ i ] |= FORCED_NODE;
+
 		}
 
 	}
@@ -170,7 +234,7 @@ function getChildren( rootU16, rootU32, collapse, node, start, count, slots, sta
 		let largest = - 1;
 		for ( let i = 0; i < used; i ++ ) {
 
-			if ( counts[ i ] > MAX_LEAF_SIZE && ( largest === - 1 || counts[ i ] > counts[ largest ] ) ) largest = i;
+			if ( counts[ i ] > MAX_LEAF_SIZE && counts[ i ] < FORCED_NODE && ( largest === - 1 || counts[ i ] > counts[ largest ] ) ) largest = i;
 
 		}
 
@@ -237,6 +301,7 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 
 	function visit( node, start, count ) {
 
+		count &= ~ FORCED_NODE;
 		const slots = new Int32Array( NODE_WIDTH );
 		const starts = new Uint32Array( NODE_WIDTH );
 		const counts = new Uint32Array( NODE_WIDTH );
@@ -377,6 +442,7 @@ function packNodes( root, node, nodeWriteOffset, target, options = {} ) {
 	const rootU32 = new Uint32Array( root );
 	const rootF32 = new Float32Array( root );
 	const collapse = getCollapse( root );
+	const { subtreeRoots } = collapse;
 
 	if ( ! _slotOrderCache.has( root ) ) _slotOrderCache.set( root, new Map() );
 
@@ -390,6 +456,10 @@ function packNodes( root, node, nodeWriteOffset, target, options = {} ) {
 	if ( slotOrder ) slotOrders.set( node, new Int32Array( slotOrder ) );
 
 	function visit( node, start, count, index ) {
+
+		// where a subtree inside this one finds its nodes
+		count &= ~ FORCED_NODE;
+		if ( subtreeRoots.nodes.has( node ) && ! subtreeRoots.packed.has( node ) ) subtreeRoots.packed.set( node, index );
 
 		if ( nodeWriteOffset > MAX_NODE_COUNT ) {
 
