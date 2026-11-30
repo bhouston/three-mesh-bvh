@@ -212,10 +212,34 @@ export function getShapecastFn( bvhData, options ) {
 					${ boundsSnippet }
 					let dist = ${ distSnippet };
 
-					// Sort the children by distance, with the index of each child in the low bits of
-					// its key. The children that are not intersected sort last.
+					// Test the triangles of the leaf children that are intersected here, from a mask
+					// with a bit per child, so a leaf does not take a step of the loop of its own.
+					const BVH_CHILD_BITS = vec4u( 1u, 2u, 4u, 8u );
+					let bvh_hits = dot( vec4u( dist >= vec4f( 0.0 ) ), BVH_CHILD_BITS );
+					let bvh_rangeBits = node.exponents >> 24u;
+					var bvh_ranges = bvh_hits & bvh_rangeBits;
+					while ( bvh_ranges != 0u ) {
+
+						let bvh_range = ${ getChild }( node, firstTrailingBit( bvh_ranges ) );
+						bvh_ranges &= bvh_ranges - 1u;
+
+						// Cast bool callbacks to u32 to preserve their existing hit / miss behavior.
+						let rangeResult = u32( ${ intersectRangeFn }( localShape, bvh_range.x, bvh_range.y & 0x0000ffffu, indexOffset, attributesOffset, ${ resultArg } ) );
+						blasDidHit = rangeResult != ${ NOT_INTERSECTED }u || blasDidHit;
+						if ( rangeResult == ${ STOP_TRAVERSAL }u ) {
+
+							${ transformResultSnippet }
+							${ resetShapeSnippet }
+							return true;
+
+						}
+
+					}
+
+					// Sort the other children by distance, with the index of each child in the low bits
+					// of its key. The children that are not intersected sort last.
 					const SKIP = 0xffffffffu;
-					let keys = select( vec4u( SKIP ), ( bitcast<vec4u>( dist ) & vec4u( 0xfffffffcu ) ) | vec4u( 0u, 1u, 2u, 3u ), dist >= vec4f( 0.0 ) );
+					let keys = select( vec4u( SKIP ), ( bitcast<vec4u>( dist ) & vec4u( 0xfffffffcu ) ) | vec4u( 0u, 1u, 2u, 3u ), ( vec4u( bvh_hits & ~ bvh_rangeBits ) & BVH_CHILD_BITS ) != vec4u( 0u ) );
 					let lo = min( keys.xz, keys.yw );
 					let hi = max( keys.xz, keys.yw );
 					let mid = vec2u( max( lo.x, lo.y ), min( hi.x, hi.y ) );
@@ -238,7 +262,7 @@ export function getShapecastFn( bvhData, options ) {
 
 					}
 
-				} else if ( isTLAS ) {
+				} else {
 
 					// the leaf encodes the object index in the low bits and the node index of
 					// the cluster subtree, which is the BLAS entry node. Each TLAS leaf references
@@ -268,21 +292,6 @@ export function getShapecastFn( bvhData, options ) {
 							continue;
 
 						}
-
-					}
-
-				} else {
-
-					let count = current.y & 0x0000ffffu;
-					let offset = current.x;
-					// Cast bool callbacks to u32 to preserve their existing hit / miss behavior.
-					let rangeResult = u32( ${ intersectRangeFn }( localShape, offset, count, indexOffset, attributesOffset, ${ resultArg } ) );
-					blasDidHit = rangeResult != ${ NOT_INTERSECTED }u || blasDidHit;
-					if ( rangeResult == ${ STOP_TRAVERSAL }u ) {
-
-						${ transformResultSnippet }
-						${ resetShapeSnippet }
-						return true;
 
 					}
 

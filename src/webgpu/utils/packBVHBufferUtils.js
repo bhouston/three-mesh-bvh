@@ -9,6 +9,8 @@ import { IS_LEAF } from '../../core/utils/nodeBufferUtils.js';
 // bits per axis relative to them, as in "Efficient Incoherent Ray Traversal on GPUs Through
 // Compressed Wide BVHs" by Ylitie et al. A word holds one side of the four children: the minimums on
 // x, y and z, then the maximums. An unused child has a minimum above its maximum.
+// The top byte of the word of exponents holds a bit per child that is a range of triangles, which
+// the traversal tests where it tests the node, as the triangle bits of the hit mask of a CWBVH node.
 // The children follow as four low words and four 16 bit high words. A child is 2 bits of kind, then
 // its node index, its first triangle and triangle count, or its BLAS entry node and object index.
 export const GPU_BYTES_PER_NODE = 64;
@@ -286,7 +288,9 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 		}
 
-		targetU32[ n32 + EXPONENTS_OFFSET ] = exponents;
+		// the top byte holds a bit per child that is a range of triangles and is left in place with the child data
+		let rangeBits = targetU32[ n32 + EXPONENTS_OFFSET ] >>> 24;
+		if ( getLeaf ) rangeBits = 0;
 
 		for ( let i = 0; i < 4; i ++ ) {
 
@@ -304,6 +308,7 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 					getLeaf( child, _child );
 					( { kind, index, data } = _child );
+					if ( kind === LEAF_KIND ) rangeBits |= 1 << i;
 
 				}
 
@@ -329,6 +334,7 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 		}
 
+		targetU32[ n32 + EXPONENTS_OFFSET ] = ( exponents | ( rangeBits << 24 ) ) >>> 0;
 		return index;
 
 	}

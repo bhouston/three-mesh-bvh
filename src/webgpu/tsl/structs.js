@@ -10,7 +10,7 @@ bvhNodeBoundsStruct.getLength = () => 6;
 // fetched, quantized to 8 bits per axis: a child spans "origin + bounds * 2 ^ exponent". "bounds"
 // holds one side of the four children per word, the minimums on x, y and z and then the maximums,
 // and an unused child has a minimum above its maximum. "exponents" holds the biased exponent of each
-// axis. A child is 16 bits of "childHigh" above a word of "childLow": 2 bits of kind, then its node
+// axis and, in its top byte, a bit per child that is a range of triangles. A child is 16 bits of "childHigh" above a word of "childLow": 2 bits of kind, then its node
 // index, its first triangle and triangle count, or its BLAS entry node and object index.
 export const bvhNodeStruct = new StructTypeNode( {
 	origin: 'vec3f',
