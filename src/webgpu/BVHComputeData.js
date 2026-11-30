@@ -11,7 +11,7 @@ import {
 	bvhNodeStruct,
 	objectRecordStruct,
 } from './tsl/structs.js';
-import { appendBVHData, appendBVHSubtree, appendIndexData, appendGeometryData, inlineTriangleData, getAttributeLayout, getPackedSubtreeInfo, getRootPrimitiveRange, GPU_BYTES_PER_NODE } from './utils/packBVHBufferUtils.js';
+import { appendBVHData, appendBVHSubtree, appendIndexData, appendGeometryData, inlineTriangleData, getAttributeLayout, getPackedSubtreeInfo, getPackedSubtreeIndex, setSubtreeRoots, getRootPrimitiveRange, GPU_BYTES_PER_NODE } from './utils/packBVHBufferUtils.js';
 import { getShapecastFn } from './shapecastFns/getShapecastFn.js';
 import { getRaycastAnyHitFn } from './shapecastFns/getRaycastAnyHitFn.js';
 import { getRaycastFirstHitFn } from './shapecastFns/getRaycastFirstHitFn.js';
@@ -455,12 +455,9 @@ export class BVHComputeData {
 			let subtree = subtreeMap.get( subtreeKey );
 			if ( subtree === undefined ) {
 
-				const { nodeCount, stackDepth } = getPackedSubtreeInfo( primBvh._roots[ root ], node );
-				subtree = { data, root, node, size: nodeCount, base: 0 };
+				subtree = { data, root, node, size: 0, base: 0, isOuter: true };
 				subtreeMap.set( subtreeKey, subtree );
 				subtreeInfo.push( subtree );
-				bvhNodesBufferLength += nodeCount * GPU_BYTES_PER_NODE;
-				maxSubtreeStackDepth = Math.max( maxSubtreeStackDepth, stackDepth );
 
 			}
 
@@ -471,6 +468,32 @@ export class BVHComputeData {
 			} );
 
 		}
+
+		// A subtree can lie inside another of the same root, as where one object enters a BVH at its
+		// root and another at its clusters. Only the outer ones are packed: an inner one is the nodes
+		// the outer one packed for it.
+		const subtreesByRoot = new Map();
+		subtreeInfo.forEach( subtree => {
+
+			const root = subtree.data.bvh._roots[ subtree.root ];
+			if ( ! subtreesByRoot.has( root ) ) subtreesByRoot.set( root, [] );
+			subtreesByRoot.get( root ).push( subtree );
+
+		} );
+		subtreesByRoot.forEach( ( subtrees, root ) => {
+
+			const outer = setSubtreeRoots( root, subtrees.map( subtree => subtree.node ) );
+			subtrees.forEach( subtree => {
+
+				const { nodeCount, stackDepth } = getPackedSubtreeInfo( root, subtree.node );
+				subtree.isOuter = outer.has( subtree.node );
+				subtree.size = nodeCount;
+				maxSubtreeStackDepth = Math.max( maxSubtreeStackDepth, stackDepth );
+				if ( subtree.isOuter ) bvhNodesBufferLength += nodeCount * GPU_BYTES_PER_NODE;
+
+			} );
+
+		} );
 
 		// the stack holds the TLAS entries waiting while a cluster's BLAS is traversed
 		const maxTraversalDepth = tlasInfo.stackDepth + maxSubtreeStackDepth;
@@ -521,6 +544,8 @@ export class BVHComputeData {
 
 			// A non-indirect bvh built over a sub-range stores leaf offsets from the start of the whole
 			// geometry, so shift them back by the range's triangle start.
+			if ( ! subtree.isOuter ) return;
+
 			const { bvh, range } = subtree.data;
 			const triangleOffset = bvh.indirect ? 0 : - range.start / 3;
 			subtree.base = nodeWriteOffset;
@@ -560,6 +585,12 @@ export class BVHComputeData {
 
 		// pack only the referenced cluster subtrees into the node buffer, after the TLAS region. Each
 		// subtree's write base becomes the node offset written into its TLAS leaves.
+		subtreeInfo.forEach( subtree => {
+
+			if ( ! subtree.isOuter ) subtree.base = getPackedSubtreeIndex( subtree.data.bvh._roots[ subtree.root ], subtree.node );
+
+		} );
+
 		primitiveInfo.forEach( info => info.nodeOffset = info.subtree.base );
 		appendBVHData( bvh, primitiveInfo, 0, bvhNodesBuffer, geometryBuffer.subarray( tlasRecordsOffset ), tlasRecordsOffset );
 
