@@ -151,6 +151,7 @@ export function buildSpatialTree( bvh, options ) {
 		verbose,
 		targetLeafSize,
 		strategy,
+		primitiveIntersectCost = PRIMITIVE_INTERSECT_COST,
 		onProgress,
 		useSharedArrayBuffer = false,
 	} = options;
@@ -295,7 +296,7 @@ export function buildSpatialTree( bvh, options ) {
 				rightCount -= _binExits[ b ];
 				if ( leftCount === 0 || rightCount === 0 ) continue;
 
-				const cost = TRAVERSAL_COST + PRIMITIVE_INTERSECT_COST * (
+				const cost = TRAVERSAL_COST + primitiveIntersectCost * (
 					halfArea( _leftBounds ) * leftCount + halfArea( _binRightBounds, 6 * ( b + 1 ) ) * rightCount
 				) / nodeArea;
 				if ( cost < split.cost ) {
@@ -342,9 +343,9 @@ export function buildSpatialTree( bvh, options ) {
 
 		// the object split, the cost of it and how much its children overlap
 		const nodeArea = halfArea( _nodeBounds );
-		let { axis, pos } = getOptimalSplit( _nodeBounds, _centroidBounds, bounds, begin, count, strategy );
+		let { axis, pos } = getOptimalSplit( _nodeBounds, _centroidBounds, bounds, begin, count, strategy, primitiveIntersectCost );
 		// a node that no object split pays off for overlaps itself
-		let cost = PRIMITIVE_INTERSECT_COST * count;
+		let cost = primitiveIntersectCost * count;
 		let overlap = nodeArea;
 		if ( axis !== - 1 ) {
 
@@ -374,7 +375,7 @@ export function buildSpatialTree( bvh, options ) {
 
 			} else {
 
-				cost = TRAVERSAL_COST + PRIMITIVE_INTERSECT_COST * (
+				cost = TRAVERSAL_COST + primitiveIntersectCost * (
 					halfArea( _leftBounds ) * leftCount + halfArea( _rightBounds ) * ( count - leftCount )
 				) / nodeArea;
 

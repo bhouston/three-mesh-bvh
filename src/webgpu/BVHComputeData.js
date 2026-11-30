@@ -26,6 +26,10 @@ import { ClusteredBVH } from './ClusteredBVH.js';
 // parent node, so smaller leaves than the CPU default of 10 trade more nodes for fewer triangle
 // tests per ray.
 const TARGET_LEAF_SIZE = 1;
+
+// A triangle test costs a ray about what a node of four children does, less than the 1.25 that the
+// CPU queries are built for. The lower cost leaves alone the splits that save little.
+const PRIMITIVE_INTERSECT_COST = 1;
 import { BVH_STACK_DEPTH } from './tsl/constants.js';
 import { forEachInstance } from '../utils/InstanceUtilities.js';
 
@@ -722,7 +726,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = object.uuid;
-				bvh = _bvhCache.get( id ) || new SkinnedMeshBVH( object, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE } );
+				bvh = _bvhCache.get( id ) || new SkinnedMeshBVH( object, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -737,7 +741,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = `batched_${ object.geometry.uuid }_${ range.start }_${ range.count }`;
-				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, spatialSplits: this.spatialSplits, range: { ...rangeTarget } } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST, spatialSplits: this.spatialSplits, range: { ...rangeTarget } } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -754,7 +758,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = geometry.uuid;
-				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, spatialSplits: this.spatialSplits } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST, spatialSplits: this.spatialSplits } );
 				_bvhCache.set( id, bvh );
 
 			}
