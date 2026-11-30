@@ -40,6 +40,7 @@ export interface BVHOptions {
 	setBoundingBox?: boolean;
 	useSharedArrayBuffer?: boolean;
 	indirect?: boolean;
+	spatialSplits?: boolean;
 	verbose?: boolean;
 	onProgress?: ( progress: number ) => void;
 	range?: { start: number; count: number };

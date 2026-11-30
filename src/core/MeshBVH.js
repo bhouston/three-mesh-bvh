@@ -314,6 +314,26 @@ export class MeshBVH extends GeometryBVH {
 
 	}
 
+	// writes the three vertex positions of triangle "tri" of the geometry to "target" - used to clip
+	// a triangle to the sides of a spatial split
+	writePrimitiveVertices( tri, target ) {
+
+		const geometry = this.geometry;
+		const posAttr = geometry.attributes.position;
+		const index = geometry.index ? geometry.index.array : null;
+		for ( let i = 0; i < 3; i ++ ) {
+
+			const vertex = index ? index[ 3 * tri + i ] : 3 * tri + i;
+			target[ 3 * i ] = posAttr.getX( vertex );
+			target[ 3 * i + 1 ] = posAttr.getY( vertex );
+			target[ 3 * i + 2 ] = posAttr.getZ( vertex );
+
+		}
+
+		return target;
+
+	}
+
 	// precomputes the bounding box for each triangle; required for quickly calculating tree splits.
 	// result is an array of size count * 6 where triangle i maps to a
 	// [x_center, x_delta, y_center, y_delta, z_center, z_delta] tuple starting at index (i - offset) * 6,
@@ -521,6 +541,15 @@ export class MeshBVH extends GeometryBVH {
 		for ( let i = 0, l = roots.length; i < l; i ++ ) {
 
 			raycastFunc( this, i, materialOrSide, ray, intersects, near, far );
+
+		}
+
+		// A bvh built with spatial splits can reference a triangle from more than one leaf. A
+		// triangle in overlapping groups is still hit once per material.
+		if ( this.indirect && intersects.length > 1 ) {
+
+			const faces = new Set();
+			return intersects.filter( hit => faces.size !== faces.add( `${ hit.faceIndex },${ hit.face.materialIndex }` ).size );
 
 		}
 
