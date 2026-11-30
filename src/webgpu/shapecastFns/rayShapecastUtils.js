@@ -3,74 +3,99 @@ import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { bvhNodeStruct } from '../tsl/structs.js';
 
 // A ray with what the traversal needs of it derived once per ray and object rather than per node.
-// "invDirection" is 0 on the axes the ray is parallel to, "maxDist" is the largest float for an
-// unbounded ray and "distScale" converts a distance along the ray to world space.
+// "invDirection" is clamped to a large finite value, so an axis the ray is parallel to takes no branch:
+// its slab is entered and left at an infinity of the same sign if the origin is outside of it.
+// "maxDist" is the largest float for an unbounded ray and "distScale" converts a distance along the
+// ray to world space. "octant" has a bit set per axis the ray travels down, x in bit 2.
 export const traversalRayStruct = new StructTypeNode( {
 	origin: 'vec3f',
 	direction: 'vec3f',
 	maxDist: 'float',
 	invDirection: 'vec3f',
 	distScale: 'float',
+	octant: 'uint',
 }, 'BVHTraversalRay' );
 
 export const toTraversalRay = wgslTagFn/* wgsl */`
 	fn bvh_toTraversalRay( origin: vec3f, direction: vec3f, maxDist: f32, distScale: f32 ) -> ${ traversalRayStruct } {
 
+		const MAX_INV = 1e18;
 		let parallel = direction == vec3f( 0.0 );
 
 		var ray: ${ traversalRayStruct };
 		ray.origin = origin;
 		ray.direction = direction;
 		ray.maxDist = maxDist;
-		ray.invDirection = select( 1.0 / select( direction, vec3f( 1.0 ), parallel ), vec3f( 0.0 ), parallel );
+		ray.invDirection = clamp( select( 1.0 / select( direction, vec3f( 1.0 ), parallel ), vec3f( MAX_INV ), parallel ), vec3f( - MAX_INV ), vec3f( MAX_INV ) );
 		ray.distScale = distScale;
+		ray.octant = dot( vec3u( direction < vec3f( 0.0 ) ), vec3u( 4u, 2u, 1u ) );
 		return ray;
 
 	}
 `;
 
-// Returns the distance along the ray to the bounds of each child of a node, or -1 where the ray
-// misses them. The ray is tested against the quantized bounds without unpacking them to floats first.
-export const rayNodeDistance = wgslTagFn/* wgsl */`
-	fn bvh_rayNodeDistance( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct } ) -> vec4f {
+// The 8 bit bounds of four children on one axis as floats in [ 1, 2 ): the bits go straight into
+// the mantissa, which costs no conversion from an integer.
+const unpackBounds = wgslTagFn/* wgsl */`
+	fn bvh_unpackBounds( w: u32 ) -> vec4f {
 
-		const FLT_MAX = 3.402823e38;
+		return bitcast<vec4f>( ( vec4u( w << 15u, w << 7u, w >> 1u, w >> 9u ) & vec4u( 0x007f8000u ) ) | vec4u( 0x3f800000u ) );
+
+	}
+`;
+
+// The hit mask of four of the eight children of a node from their meta data and whether each is
+// intersected: a bit per child node in the top byte, in the order a shape with the octant of
+// "octinv4" reaches them, and a bit per primitive of the leaves below.
+export const nodeHitMask = wgslTagFn/* wgsl */`
+	fn bvh_nodeHitMask( meta4: u32, octinv4: u32, isHit: vec4<bool> ) -> u32 {
+
 		const SHIFTS = vec4u( 0u, 8u, 16u, 24u );
+		let isInner4 = ( meta4 & ( meta4 << 1u ) ) & 0x10101010u;
+		let innerMask4 = ( isInner4 << 4u ) - ( isInner4 >> 4u );
+		let bitIndex4 = ( meta4 ^ ( octinv4 & innerMask4 ) ) & 0x1f1f1f1fu;
+		let childBits4 = ( meta4 >> 5u ) & 0x07070707u;
+		let bits = ( ( vec4u( childBits4 ) >> SHIFTS ) & vec4u( 255u ) ) << ( ( vec4u( bitIndex4 ) >> SHIFTS ) & vec4u( 31u ) );
+		let hits = select( vec4u( 0u ), bits, isHit );
+		return hits.x | hits.y | hits.z | hits.w;
 
-		// the distance to a quantized plane "q" on an axis is "q * rate + offset"
+	}
+`;
+
+// Returns the hit mask of a node for a ray: the children whose bounds it enters nearer than "limit",
+// a distance in world space. This is the node test of "traverse_cwbvh" of tinybvh: the ray is tested
+// against the quantized bounds without unpacking them, four children at a time.
+export const rayNodeHits = wgslTagFn/* wgsl */`
+	fn bvh_rayNodeHits( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct }, octinv4: u32, limit: f32 ) -> u32 {
+
+		// the distance to a quantized plane "q" on an axis is "( 1 + q / 256 ) * idir + orig"
 		let exponents = ( vec3u( node.exponents ) >> vec3u( 0u, 8u, 16u ) ) & vec3u( 0xffu );
-		let scale = bitcast<vec3f>( exponents << vec3u( 23u ) );
-		let rate = scale * ray.invDirection;
-		let offset = ( node.origin - ray.origin ) * ray.invDirection;
+		let idir = bitcast<vec3f>( exponents << vec3u( 23u ) ) * ray.invDirection * 256.0;
+		let orig = ( node.origin - ray.origin ) * ray.invDirection - idir;
+		let tmax = limit / ray.distScale;
+		let neg = ray.invDirection < vec3f( 0.0 );
 
-		var t0 = vec4f( 0.0 );
-		var t1 = vec4f( FLT_MAX );
-		for ( var i = 0; i < 3; i ++ ) {
+		var hitmask = 0u;
+		for ( var h = 0u; h < 2u; h ++ ) {
 
-			if ( ray.invDirection[ i ] == 0.0 ) {
-
-				// Avoid 0 * infinity: a parallel axis never limits the slab interval and misses
-				// the bounds the ray origin is outside of.
-				let quantizedMin = vec4f( ( vec4u( node.bounds[ i ] ) >> SHIFTS ) & vec4u( 0xffu ) );
-				let quantizedMax = vec4f( ( vec4u( node.bounds[ i + 3 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
-				let origin = vec4f( ( ray.origin[ i ] - node.origin[ i ] ) / scale[ i ] );
-				t0 = select( t0, vec4f( FLT_MAX ), ( origin < quantizedMin ) | ( origin > quantizedMax ) );
-
-			} else {
-
-				// The ray enters through the side facing it. An unused child has its minimum above
-				// its maximum and so is exited before it is entered.
-				let isNegative = ray.invDirection[ i ] < 0.0;
-				let near = select( node.bounds[ i ], node.bounds[ i + 3 ], isNegative );
-				let far = select( node.bounds[ i + 3 ], node.bounds[ i ], isNegative );
-				t0 = max( t0, vec4f( ( vec4u( near ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate[ i ] + offset[ i ] );
-				t1 = min( t1, vec4f( ( vec4u( far ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate[ i ] + offset[ i ] );
-
-			}
+			// the ray enters through the side facing it
+			let lo = vec3u( node.lo[ h ], node.lo[ 2u + h ], node.lo[ 4u + h ] );
+			let hi = vec3u( node.hi[ h ], node.hi[ 2u + h ], node.hi[ 4u + h ] );
+			let near = select( lo, hi, neg );
+			let far = select( hi, lo, neg );
+			let tminx = ${ unpackBounds }( near.x ) * idir.x + orig.x;
+			let tmaxx = ${ unpackBounds }( far.x ) * idir.x + orig.x;
+			let tminy = ${ unpackBounds }( near.y ) * idir.y + orig.y;
+			let tmaxy = ${ unpackBounds }( far.y ) * idir.y + orig.y;
+			let tminz = ${ unpackBounds }( near.z ) * idir.z + orig.z;
+			let tmaxz = ${ unpackBounds }( far.z ) * idir.z + orig.z;
+			let cmin = max( max( max( tminx, tminy ), tminz ), vec4f( 0.0 ) );
+			let cmax = min( min( min( tmaxx, tmaxy ), tmaxz ), vec4f( tmax ) );
+			hitmask |= ${ nodeHitMask }( node.childMeta[ h ], octinv4, cmin <= cmax );
 
 		}
 
-		return select( t0, vec4f( - 1.0 ), t1 < t0 );
+		return hitmask;
 
 	}
 `;

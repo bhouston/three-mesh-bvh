@@ -30,6 +30,10 @@ const TARGET_LEAF_SIZE = 1;
 // A triangle test costs a ray about what a node of four children does, less than the 1.25 that the
 // CPU queries are built for. The lower cost leaves alone the splits that save little.
 const PRIMITIVE_INTERSECT_COST = 1;
+
+// a leaf of the GPU node holds three triangles, so the generated BVHs split the leaves above that
+// rather than leave them to be split without bounds of their own when they are packed
+const MAX_LEAF_SIZE = 3;
 import { BVH_STACK_DEPTH } from './tsl/constants.js';
 import { forEachInstance } from '../utils/InstanceUtilities.js';
 
@@ -497,16 +501,40 @@ export class BVHComputeData {
 		// counts the vec4 before the records of the geometry.
 		const { inlineTriangles } = this;
 		const attributesWordLength = attributesBufferLength * attributeLayout.stride;
-		const geometryBuffer = new Uint32Array( Math.max( ( inlineTriangles ? 0 : indexBufferLength ) + attributesWordLength, 2 ) );
+		// the records of the TLAS primitives follow the geometry: the node a BLAS is entered at and its object index
+		const tlasRecordsOffset = ( inlineTriangles ? 0 : indexBufferLength ) + attributesWordLength;
+		const geometryBuffer = new Uint32Array( Math.max( tlasRecordsOffset + 2 * primitiveInfo.length, 2 ) );
 		const trianglesBuffer = inlineTriangles ? new Uint32Array( Math.max( indexBufferLength * 4, 8 ) ) : null;
 		const bvhNodesBuffer = new ArrayBuffer( bvhNodesBufferLength );
 
 		// pack each unique geometry ( index + attributes ) once
+		// The nodes are packed first, as they set the order the triangles are written in: those of
+		// the leaves of a node follow each other.
+		bvhInfo.forEach( info => {
+
+			info.order = new Uint32Array( info.indexCount / 3 ).map( ( v, i ) => i );
+
+		} );
+
+		let nodeWriteOffset = tlasInfo.nodeCount;
+		subtreeInfo.forEach( subtree => {
+
+			// A non-indirect bvh built over a sub-range stores leaf offsets from the start of the whole
+			// geometry, so shift them back by the range's triangle start.
+			const { bvh, range } = subtree.data;
+			const triangleOffset = bvh.indirect ? 0 : - range.start / 3;
+			subtree.base = nodeWriteOffset;
+			appendBVHSubtree( bvh._roots[ subtree.root ], subtree.node, triangleOffset, nodeWriteOffset, bvhNodesBuffer, subtree.data.order );
+			nodeWriteOffset += subtree.size;
+
+		} );
+
+		// resolve each TLAS leaf's node offset now that the subtree bases are known, then pack the TLAS
 		let geometryWriteOffset = 0;
 		let trianglesWriteOffset = 0;
 		bvhInfo.forEach( info => {
 
-			const { bvh, range, indexCount } = info;
+			const { bvh, range, indexCount, order } = info;
 			const attributesLength = range.vertexCount * attributeLayout.stride;
 			info.indexOffset = inlineTriangles ? trianglesWriteOffset : geometryWriteOffset;
 			info.attributesOffset = geometryWriteOffset + ( inlineTriangles ? 0 : indexCount );
@@ -515,13 +543,13 @@ export class BVHComputeData {
 			appendGeometryData( bvh, range, 0, attributesBuffer, attributeLayout, this );
 			if ( inlineTriangles ) {
 
-				appendIndexData( bvh, range, 0, info.indexOffset * 4, trianglesBuffer );
+				appendIndexData( bvh, range, 0, info.indexOffset * 4, trianglesBuffer, order );
 				inlineTriangleData( indexCount / 3, info.indexOffset * 4, attributesBuffer, attributeLayout, trianglesBuffer );
 				trianglesWriteOffset += indexCount;
 
 			} else {
 
-				appendIndexData( bvh, range, 0, info.indexOffset, geometryBuffer );
+				appendIndexData( bvh, range, 0, info.indexOffset, geometryBuffer, order );
 				geometryWriteOffset += indexCount;
 
 			}
@@ -532,22 +560,8 @@ export class BVHComputeData {
 
 		// pack only the referenced cluster subtrees into the node buffer, after the TLAS region. Each
 		// subtree's write base becomes the node offset written into its TLAS leaves.
-		let nodeWriteOffset = tlasInfo.nodeCount;
-		subtreeInfo.forEach( subtree => {
-
-			// A non-indirect bvh built over a sub-range stores leaf offsets from the start of the whole
-			// geometry, so shift them back by the range's triangle start.
-			const { bvh, range } = subtree.data;
-			const triangleOffset = bvh.indirect ? 0 : - range.start / 3;
-			subtree.base = nodeWriteOffset;
-			appendBVHSubtree( bvh._roots[ subtree.root ], subtree.node, triangleOffset, nodeWriteOffset, bvhNodesBuffer );
-			nodeWriteOffset += subtree.size;
-
-		} );
-
-		// resolve each TLAS leaf's node offset now that the subtree bases are known, then pack the TLAS
 		primitiveInfo.forEach( info => info.nodeOffset = info.subtree.base );
-		appendBVHData( bvh, primitiveInfo, 0, bvhNodesBuffer );
+		appendBVHData( bvh, primitiveInfo, 0, bvhNodesBuffer, geometryBuffer.subarray( tlasRecordsOffset ), tlasRecordsOffset );
 
 		//
 
@@ -726,7 +740,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = object.uuid;
-				bvh = _bvhCache.get( id ) || new SkinnedMeshBVH( object, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST } );
+				bvh = _bvhCache.get( id ) || new SkinnedMeshBVH( object, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST, _strictLeafSize: MAX_LEAF_SIZE } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -741,7 +755,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = `batched_${ object.geometry.uuid }_${ range.start }_${ range.count }`;
-				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST, spatialSplits: this.spatialSplits, range: { ...rangeTarget } } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST, _strictLeafSize: MAX_LEAF_SIZE, spatialSplits: this.spatialSplits, range: { ...rangeTarget } } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -758,7 +772,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = geometry.uuid;
-				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST, spatialSplits: this.spatialSplits } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, primitiveIntersectCost: PRIMITIVE_INTERSECT_COST, _strictLeafSize: MAX_LEAF_SIZE, spatialSplits: this.spatialSplits } );
 				_bvhCache.set( id, bvh );
 
 			}

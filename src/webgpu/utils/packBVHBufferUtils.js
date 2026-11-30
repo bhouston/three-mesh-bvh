@@ -4,22 +4,30 @@ import { DataUtils, Vector4 } from 'three';
 import { BYTES_PER_NODE, UINT32_PER_NODE } from '../../core/Constants.js';
 import { IS_LEAF } from '../../core/utils/nodeBufferUtils.js';
 
-// The GPU node is four wide and 64 bytes: the minimum of the bounds of its children, a word with
-// the exponent of the quantization step of each axis, then the bounds of each child quantized to 8
-// bits per axis relative to them, as in "Efficient Incoherent Ray Traversal on GPUs Through
-// Compressed Wide BVHs" by Ylitie et al. A word holds one side of the four children: the minimums on
-// x, y and z, then the maximums. An unused child has a minimum above its maximum.
-// The children follow as four low words and four 16 bit high words. A child is 2 bits of kind, then
-// its node index, its first triangle and triangle count, or its BLAS entry node and object index.
-export const GPU_BYTES_PER_NODE = 64;
+// The GPU node is the 80 byte compressed wide node of "Efficient Incoherent Ray Traversal on GPUs
+// Through Compressed Wide BVHs" by Ylitie et al., as tinybvh lays it out in "BVH8_CWBVH":
+// - the minimum of the bounds of its eight children
+// - a word with the exponent of the quantization step of each axis and, in its top byte, a bit per
+//   child that is a node
+// - the index of its first child node. The child nodes of a node follow each other, so a child is
+//   found by counting the node bits below its own.
+// - the index of its first primitive. The primitives of the leaf children of a node follow each other.
+// - a byte of meta data per child: 0 for an unused child, "0x20 | ( 24 + slot )" for a node, and for
+//   a leaf its primitive count in unary in the top 3 bits above the offset of its first primitive
+// - the bounds of each child quantized to 8 bits per axis: eight bytes with the minimums on x, then
+//   on y and z, then the maximums. An unused child has a minimum above its maximum.
+// A leaf holds at most three primitives. A child is in the slot with the bit of each axis set that
+// it lies further along than its siblings, x in bit 2, so a ray reaches the children roughly in slot
+// order with the bits of the axes it travels down flipped.
+export const NODE_WIDTH = 8;
+export const GPU_BYTES_PER_NODE = 80;
 const GPU_UINT32_PER_NODE = GPU_BYTES_PER_NODE / 4;
 const EXPONENTS_OFFSET = 3;
-const BOUNDS_OFFSET = 4;
-const CHILD_LOW_OFFSET = 10;
-const CHILD_HIGH_OFFSET = 14;
-const NODE_KIND = 0;
-const LEAF_KIND = 2;
-const TLAS_LEAF_KIND = 3;
+const CHILD_BASE_OFFSET = 4;
+const PRIMITIVE_BASE_OFFSET = 5;
+const META_OFFSET = 24;
+const BOUNDS_OFFSET = 32;
+const MAX_LEAF_SIZE = 3;
 
 // the traversal stack keeps a node index in 24 bits
 const MAX_NODE_COUNT = 2 ** 24;
@@ -29,14 +37,13 @@ const _def = /* @__PURE__ */ new Vector4();
 const _vec = /* @__PURE__ */ new Vector4();
 const _defArray = [ 0, 0, 0, 0 ];
 
-const _child = { kind: 0, index: 0, data: 0 };
 
 // Returns how the binary tree of a root collapses into wide nodes with the lowest surface area
 // heuristic cost, which is the total surface area of the wide nodes, following "Efficient
 // Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs" by Ylitie et al. Entry
-// "4 * node + k - 1" is how many of the "k" child slots given to a node go to its left child, with
+// "8 * node + k - 1" is how many of the "k" child slots given to a node go to its left child, with
 // the rest going to its right child, or 0 if the node takes one slot as a wide node of its own.
-// Entry "4 * node" is the split of the four slots of the node as a wide node.
+// Entry "8 * node" is the split of the eight slots of the node as a wide node.
 const _collapseCache = /* @__PURE__ */ new WeakMap();
 function getCollapse( root ) {
 
@@ -51,8 +58,8 @@ function getCollapse( root ) {
 	const rootU32 = new Uint32Array( root );
 	const rootF32 = new Float32Array( root );
 	const nodeCount = root.byteLength / BYTES_PER_NODE;
-	const cost = new Float32Array( 4 * nodeCount );
-	const collapse = new Uint8Array( 4 * nodeCount );
+	const cost = new Float32Array( NODE_WIDTH * nodeCount );
+	const collapse = new Uint8Array( NODE_WIDTH * nodeCount );
 
 	// children follow their parent in the buffer so they are visited first
 	for ( let node = nodeCount - 1; node >= 0; node -- ) {
@@ -61,10 +68,10 @@ function getCollapse( root ) {
 		if ( IS_LEAF( n32 * 2, rootU16 ) ) continue;
 
 		// the cost of giving the children of the node "k" slots between them
-		const n4 = 4 * node;
-		const l4 = 4 * ( node + 1 );
-		const r4 = 4 * ( node + rootU32[ n32 + 6 ] );
-		for ( let k = 2; k <= 4; k ++ ) {
+		const n4 = NODE_WIDTH * node;
+		const l4 = NODE_WIDTH * ( node + 1 );
+		const r4 = NODE_WIDTH * ( node + rootU32[ n32 + 6 ] );
+		for ( let k = 2; k <= NODE_WIDTH; k ++ ) {
 
 			cost[ n4 + k - 1 ] = Infinity;
 			for ( let i = 1; i < k; i ++ ) {
@@ -85,11 +92,11 @@ function getCollapse( root ) {
 		const dx = rootF32[ n32 + 3 ] - rootF32[ n32 ];
 		const dy = rootF32[ n32 + 4 ] - rootF32[ n32 + 1 ];
 		const dz = rootF32[ n32 + 5 ] - rootF32[ n32 + 2 ];
-		cost[ n4 ] = dx * dy + dy * dz + dz * dx + cost[ n4 + 3 ];
-		collapse[ n4 ] = collapse[ n4 + 3 ];
+		cost[ n4 ] = dx * dy + dy * dz + dz * dx + cost[ n4 + NODE_WIDTH - 1 ];
+		collapse[ n4 ] = collapse[ n4 + NODE_WIDTH - 1 ];
 
 		// use fewer of the slots where that costs less
-		for ( let k = 2; k <= 4; k ++ ) {
+		for ( let k = 2; k <= NODE_WIDTH; k ++ ) {
 
 			if ( cost[ n4 + k - 2 ] <= cost[ n4 + k - 1 ] ) {
 
@@ -107,19 +114,74 @@ function getCollapse( root ) {
 
 }
 
-// Writes the source nodes of the children of the wide node replacing "node" to "slots", and - 1 to
-// the unused slots. A leaf "node" becomes the only child.
-function collapseNode( rootU16, rootU32, collapse, node, slots ) {
+// Writes the children of a wide node to "slots", "starts" and "counts": the source node, and for a
+// leaf the range of its primitives. An unused slot has a source of - 1. The wide node replaces binary
+// node "node", or where "count" is not 0 it is a leaf of "node" with more primitives than a leaf of
+// the GPU node holds, which becomes a node of leaves with its bounds.
+function getChildren( rootU16, rootU32, collapse, node, start, count, slots, starts, counts ) {
 
-	let count = 0;
 	slots.fill( - 1 );
+	starts.fill( 0 );
+	counts.fill( 0 );
+	if ( count !== 0 ) {
+
+		// leaves of up to three primitives, or eight parts to split further
+		const parts = Math.min( NODE_WIDTH, Math.ceil( count / MAX_LEAF_SIZE ) );
+		const size = count <= NODE_WIDTH * MAX_LEAF_SIZE ? MAX_LEAF_SIZE : Math.ceil( count / NODE_WIDTH );
+		for ( let i = 0; i < parts; i ++ ) {
+
+			slots[ i ] = node;
+			starts[ i ] = start + i * size;
+			counts[ i ] = Math.min( size, count - i * size );
+
+		}
+
+		return;
+
+	}
+
+	let used = 0;
 	if ( IS_LEAF( node * UINT32_PER_NODE * 2, rootU16 ) ) {
 
-		slots[ 0 ] = node;
+		slots[ used ++ ] = node;
 
 	} else {
 
-		fill( node, 4, collapse[ 4 * node ] );
+		fill( node, NODE_WIDTH, collapse[ NODE_WIDTH * node ] );
+
+	}
+
+	for ( let i = 0; i < used; i ++ ) {
+
+		const c32 = slots[ i ] * UINT32_PER_NODE;
+		if ( IS_LEAF( c32 * 2, rootU16 ) ) {
+
+			starts[ i ] = rootU32[ c32 + 6 ];
+			counts[ i ] = rootU16[ c32 * 2 + 14 ];
+
+		}
+
+	}
+
+	// A leaf with more primitives than a leaf of the GPU node holds takes the unused slots: it is
+	// split in two halves of whole leaves with its bounds, as "SplitLeafs" of tinybvh does, largest first.
+	while ( used < NODE_WIDTH ) {
+
+		let largest = - 1;
+		for ( let i = 0; i < used; i ++ ) {
+
+			if ( counts[ i ] > MAX_LEAF_SIZE && ( largest === - 1 || counts[ i ] > counts[ largest ] ) ) largest = i;
+
+		}
+
+		if ( largest === - 1 ) break;
+
+		const leftCount = Math.floor( Math.ceil( counts[ largest ] / MAX_LEAF_SIZE ) / 2 ) * MAX_LEAF_SIZE;
+		slots[ used ] = slots[ largest ];
+		starts[ used ] = starts[ largest ] + leftCount;
+		counts[ used ] = counts[ largest ] - leftCount;
+		counts[ largest ] = leftCount;
+		used ++;
 
 	}
 
@@ -127,7 +189,7 @@ function collapseNode( rootU16, rootU32, collapse, node, slots ) {
 
 		if ( leftSlots === 0 ) {
 
-			slots[ count ++ ] = node;
+			slots[ used ++ ] = node;
 			return;
 
 		}
@@ -137,7 +199,7 @@ function collapseNode( rootU16, rootU32, collapse, node, slots ) {
 			const child = i === 0 ? node + 1 : node + rootU32[ node * UINT32_PER_NODE + 6 ];
 			const childSlots = i === 0 ? leftSlots : k - leftSlots;
 			const isSlot = childSlots === 1 || IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 );
-			fill( child, childSlots, isSlot ? 0 : collapse[ 4 * child + childSlots - 1 ] );
+			fill( child, childSlots, isSlot ? 0 : collapse[ NODE_WIDTH * child + childSlots - 1 ] );
 
 		}
 
@@ -145,14 +207,22 @@ function collapseNode( rootU16, rootU32, collapse, node, slots ) {
 
 }
 
+// whether a child from "getChildren" is a node: a binary node, or a leaf that is too large
+function isNodeChild( rootU16, slot, count ) {
+
+	return count > MAX_LEAF_SIZE || ( count === 0 && ! IS_LEAF( slot * UINT32_PER_NODE * 2, rootU16 ) );
+
+}
+
 /**
- * Returns the number of wide nodes the subtree of binary node "node" packs into and the number of
- * stack entries needed to traverse them, which is one per node above the child being traversed.
+ * Returns the number of wide nodes the subtree of binary node "node" packs into, the number of
+ * stack entries needed to traverse them, which is one per node above the child being traversed,
+ * and the range of primitives under it.
  *
  * @private
  * @param {ArrayBuffer} root - A single BVH root's packed node buffer.
  * @param {number} [node=0] - Node index of the subtree root.
- * @returns {{nodeCount:number,stackDepth:number}}
+ * @returns {{nodeCount:number,stackDepth:number,primitiveOffset:number,primitiveCount:number}}
  */
 export function getPackedSubtreeInfo( root, node = 0 ) {
 
@@ -160,22 +230,32 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 	const rootU32 = new Uint32Array( root );
 	const collapse = getCollapse( root );
 	let nodeCount = 0;
-	const stackDepth = visit( node );
-	return { nodeCount, stackDepth };
+	let primitiveOffset = Infinity;
+	let primitiveCount = 0;
+	const stackDepth = visit( node, 0, 0 );
+	return { nodeCount, stackDepth, primitiveOffset: primitiveCount === 0 ? 0 : primitiveOffset, primitiveCount };
 
-	function visit( node ) {
+	function visit( node, start, count ) {
 
-		const slots = [ 0, 0, 0, 0 ];
-		collapseNode( rootU16, rootU32, collapse, node, slots );
+		const slots = new Int32Array( NODE_WIDTH );
+		const starts = new Uint32Array( NODE_WIDTH );
+		const counts = new Uint32Array( NODE_WIDTH );
+		getChildren( rootU16, rootU32, collapse, node, start, count, slots, starts, counts );
 		nodeCount ++;
 
 		let stackDepth = 0;
-		for ( let i = 0; i < 4; i ++ ) {
+		for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
-			const child = slots[ i ];
-			if ( child !== - 1 && ! IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
+			if ( slots[ i ] === - 1 ) continue;
 
-				stackDepth = Math.max( stackDepth, 1 + visit( child ) );
+			if ( isNodeChild( rootU16, slots[ i ], counts[ i ] ) ) {
+
+				stackDepth = Math.max( stackDepth, 1 + visit( slots[ i ], starts[ i ], counts[ i ] ) );
+
+			} else {
+
+				primitiveOffset = Math.min( primitiveOffset, starts[ i ] );
+				primitiveCount += counts[ i ];
 
 			}
 
@@ -187,34 +267,144 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 
 }
 
-// Packs the subtree of binary node "node" into wide nodes written depth first from node index
-// "nodeWriteOffset". "getLeaf( child, target )" sets the kind, index and data of a leaf child. Pass
-// null to write only the bounds and leave the child data in place.
-function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
+// Moves the children of a wide node to the slots with the bit of each axis set that they lie further
+// along than the middle of the node, x in bit 2, so a shape travelling up every axis reaches them
+// roughly in slot order. This is the greedy ordering of "Efficient Incoherent Ray Traversal on GPUs
+// Through Compressed Wide BVHs" by Ylitie et al. as "SlotPermutation" of tinybvh implements it: the
+// child and slot that suit each other best are paired first.
+const _slotScores = /* @__PURE__ */ new Float64Array( NODE_WIDTH * NODE_WIDTH );
+const _slotChildren = /* @__PURE__ */ new Int32Array( NODE_WIDTH );
+const _slotStarts = /* @__PURE__ */ new Uint32Array( NODE_WIDTH );
+const _slotCounts = /* @__PURE__ */ new Uint32Array( NODE_WIDTH );
+const _center = [ 0, 0, 0 ];
+function orderSlots( rootF32, slots, starts, counts ) {
 
+	let used = 0;
+	for ( let i = 0; i < NODE_WIDTH; i ++ ) {
+
+		if ( slots[ i ] === - 1 ) continue;
+
+		_slotChildren[ used ] = slots[ i ];
+		_slotStarts[ used ] = starts[ i ];
+		_slotCounts[ used ] = counts[ i ];
+		used ++;
+
+	}
+
+	// twice the middle of the bounds of the children
+	for ( let c = 0; c < 3; c ++ ) {
+
+		let min = Infinity;
+		let max = - Infinity;
+		for ( let i = 0; i < used; i ++ ) {
+
+			min = Math.min( min, rootF32[ _slotChildren[ i ] * UINT32_PER_NODE + c ] );
+			max = Math.max( max, rootF32[ _slotChildren[ i ] * UINT32_PER_NODE + c + 3 ] );
+
+		}
+
+		_center[ c ] = min + max;
+
+	}
+
+	for ( let i = 0; i < used; i ++ ) {
+
+		const c32 = _slotChildren[ i ] * UINT32_PER_NODE;
+		const x = rootF32[ c32 ] + rootF32[ c32 + 3 ] - _center[ 0 ];
+		const y = rootF32[ c32 + 1 ] + rootF32[ c32 + 4 ] - _center[ 1 ];
+		const z = rootF32[ c32 + 2 ] + rootF32[ c32 + 5 ] - _center[ 2 ];
+		for ( let slot = 0; slot < NODE_WIDTH; slot ++ ) {
+
+			_slotScores[ i * NODE_WIDTH + slot ] = ( slot & 4 ? x : - x ) + ( slot & 2 ? y : - y ) + ( slot & 1 ? z : - z );
+
+		}
+
+	}
+
+	slots.fill( - 1 );
+	let childrenLeft = ( 1 << used ) - 1;
+	for ( let n = 0; n < used; n ++ ) {
+
+		let best = - Infinity;
+		let bestChild = 0;
+		let bestSlot = 0;
+		for ( let i = 0; i < used; i ++ ) {
+
+			if ( ( childrenLeft >> i & 1 ) === 0 ) continue;
+
+			for ( let slot = 0; slot < NODE_WIDTH; slot ++ ) {
+
+				const score = _slotScores[ i * NODE_WIDTH + slot ];
+				if ( slots[ slot ] === - 1 && score > best ) {
+
+					best = score;
+					bestChild = i;
+					bestSlot = slot;
+
+				}
+
+			}
+
+		}
+
+		slots[ bestSlot ] = _slotChildren[ bestChild ];
+		starts[ bestSlot ] = _slotStarts[ bestChild ];
+		counts[ bestSlot ] = _slotCounts[ bestChild ];
+		childrenLeft ^= 1 << bestChild;
+
+	}
+
+}
+
+// The slot of each child of the wide nodes of a subtree in the order they are packed, kept so the
+// children stay in their slots when the tree is packed again after a refit changes its bounds.
+const _slotOrderCache = /* @__PURE__ */ new WeakMap();
+
+// Packs the subtree of binary node "node" into wide nodes from node index "nodeWriteOffset", the
+// children of a node following each other. The primitives are numbered in the order the nodes
+// reference them, from the first primitive of the subtree, so those of the leaves of a node follow
+// each other: "order", if given, is set to the primitive that goes at each of those positions, both
+// offset by "primitiveOffset". A node stores "primitiveBase + primitiveStride * position" for its
+// first primitive. "keepOrder" keeps the slots of the children for when the subtree is packed again,
+// and "boundsOnly" then leaves the first primitive of each node in place.
+function packNodes( root, node, nodeWriteOffset, target, options = {} ) {
+
+	const { primitiveOffset = 0, order = null, primitiveBase = 0, primitiveStride = 1, keepOrder = false, boundsOnly = false } = options;
+	const targetU8 = new Uint8Array( target );
 	const targetU32 = new Uint32Array( target );
 	const targetF32 = new Float32Array( target );
 	const rootU16 = new Uint16Array( root );
 	const rootU32 = new Uint32Array( root );
 	const rootF32 = new Float32Array( root );
 	const collapse = getCollapse( root );
-	visit( node );
 
-	function visit( node ) {
+	if ( ! _slotOrderCache.has( root ) ) _slotOrderCache.set( root, new Map() );
 
-		if ( nodeWriteOffset >= MAX_NODE_COUNT ) {
+	const slotOrders = _slotOrderCache.get( root );
+	const cachedOrder = keepOrder ? slotOrders.get( node ) : undefined;
+	const slotOrder = keepOrder && ! cachedOrder ? [] : null;
+	let orderOffset = 0;
+
+	let primitiveWriteOffset = getPackedSubtreeInfo( root, node ).primitiveOffset + primitiveOffset;
+	visit( node, 0, 0, nodeWriteOffset ++ );
+	if ( slotOrder ) slotOrders.set( node, new Int32Array( slotOrder ) );
+
+	function visit( node, start, count, index ) {
+
+		if ( nodeWriteOffset > MAX_NODE_COUNT ) {
 
 			throw new Error( 'packBVHBufferUtils: The BVH exceeds the limit of 2 ** 24 nodes.' );
 
 		}
 
-		const index = nodeWriteOffset ++;
 		const n32 = index * GPU_UINT32_PER_NODE;
-		const slots = [ 0, 0, 0, 0 ];
-		collapseNode( rootU16, rootU32, collapse, node, slots );
+		const slots = new Int32Array( NODE_WIDTH );
+		const starts = new Uint32Array( NODE_WIDTH );
+		const counts = new Uint32Array( NODE_WIDTH );
+		getChildren( rootU16, rootU32, collapse, node, start, count, slots, starts, counts );
 
 		// the leaf of an empty bvh has no bounds and is left unused
-		for ( let i = 0; i < 4; i ++ ) {
+		for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
 			const s32 = slots[ i ] * UINT32_PER_NODE;
 			if ( slots[ i ] !== - 1 && rootF32[ s32 ] > rootF32[ s32 + 3 ] ) {
@@ -225,12 +415,47 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 		}
 
+		// the parts of a leaf share its bounds and stay in the order of its primitives
+		if ( cachedOrder ) {
+
+			const from = slots.slice();
+			const fromStarts = starts.slice();
+			const fromCounts = counts.slice();
+			for ( let i = 0; i < NODE_WIDTH; i ++ ) {
+
+				const source = cachedOrder[ orderOffset + i ];
+				slots[ i ] = source === - 1 ? - 1 : from[ source ];
+				starts[ i ] = source === - 1 ? 0 : fromStarts[ source ];
+				counts[ i ] = source === - 1 ? 0 : fromCounts[ source ];
+
+			}
+
+		} else if ( count === 0 ) {
+
+			const from = slotOrder ? slots.slice() : null;
+			const fromStarts = slotOrder ? starts.slice() : null;
+			orderSlots( rootF32, slots, starts, counts );
+			if ( slotOrder ) {
+
+				// children are told apart by their source node and, for the parts of a leaf, their first primitive
+				for ( let i = 0; i < NODE_WIDTH; i ++ ) slotOrder.push( slots[ i ] === - 1 ? - 1 : from.findIndex( ( v, k ) => v === slots[ i ] && fromStarts[ k ] === starts[ i ] ) );
+
+			}
+
+		} else if ( slotOrder ) {
+
+			for ( let i = 0; i < NODE_WIDTH; i ++ ) slotOrder.push( slots[ i ] === - 1 ? - 1 : i );
+
+		}
+
+		orderOffset += NODE_WIDTH;
+
 		let exponents = 0;
 		for ( let c = 0; c < 3; c ++ ) {
 
 			let min = Infinity;
 			let max = - Infinity;
-			for ( let i = 0; i < 4; i ++ ) {
+			for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
 				if ( slots[ i ] === - 1 ) continue;
 
@@ -256,9 +481,7 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 			// round the bounds of each child outwards so they still contain it
 			const step = 2 ** exponent;
-			let quantizedMin = 0;
-			let quantizedMax = 0;
-			for ( let i = 0; i < 4; i ++ ) {
+			for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
 				let qMin = 255;
 				let qMax = 0;
@@ -274,62 +497,74 @@ function packNodes( root, node, nodeWriteOffset, target, getLeaf ) {
 
 				}
 
-				quantizedMin |= qMin << ( 8 * i );
-				quantizedMax |= qMax << ( 8 * i );
+				targetU8[ n32 * 4 + BOUNDS_OFFSET + NODE_WIDTH * c + i ] = qMin;
+				targetU8[ n32 * 4 + BOUNDS_OFFSET + NODE_WIDTH * ( c + 3 ) + i ] = qMax;
 
 			}
 
 			targetF32[ n32 + c ] = min;
-			targetU32[ n32 + BOUNDS_OFFSET + c ] = quantizedMin;
-			targetU32[ n32 + BOUNDS_OFFSET + 3 + c ] = quantizedMax;
 			exponents |= ( exponent + 127 ) << ( 8 * c );
 
 		}
 
-		targetU32[ n32 + EXPONENTS_OFFSET ] = exponents;
+		// the child nodes of this node follow each other, as do the primitives of its leaves
+		let nodeBits = 0;
+		let nodeChildren = 0;
+		let leafPrimitives = 0;
+		for ( let i = 0; i < NODE_WIDTH; i ++ ) {
 
-		for ( let i = 0; i < 4; i ++ ) {
+			if ( slots[ i ] !== - 1 && isNodeChild( rootU16, slots[ i ], counts[ i ] ) ) {
 
-			const child = slots[ i ];
-			let kind = NODE_KIND;
-			let index = 0;
-			let data = 0;
-			if ( child !== - 1 ) {
-
-				if ( ! IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
-
-					index = visit( child );
-
-				} else if ( getLeaf ) {
-
-					getLeaf( child, _child );
-					( { kind, index, data } = _child );
-
-				}
-
-			}
-
-			if ( getLeaf ) {
-
-				// the low word holds the index and above it the low bits of the data
-				const indexBits = kind === TLAS_LEAF_KIND ? 24 : 28;
-				if ( index >= 2 ** indexBits || data >= 2 ** ( 46 - indexBits ) ) {
-
-					throw new Error( 'packBVHBufferUtils: A triangle offset, triangle count, node or object index exceeds the limits of the BVH node.' );
-
-				}
-
-				const high = ( kind << 14 ) | ( data >>> ( 32 - indexBits ) );
-				const h32 = n32 + CHILD_HIGH_OFFSET + ( i >> 1 );
-				const highShift = 16 * ( i & 1 );
-				targetU32[ n32 + CHILD_LOW_OFFSET + i ] = index | ( data << indexBits );
-				targetU32[ h32 ] = ( targetU32[ h32 ] & ~ ( 0xffff << highShift ) ) | ( high << highShift );
+				nodeBits |= 1 << i;
+				nodeChildren ++;
 
 			}
 
 		}
 
-		return index;
+		const childBase = nodeWriteOffset;
+		const firstPrimitive = primitiveWriteOffset;
+		nodeWriteOffset += nodeChildren;
+		for ( let i = 0; i < NODE_WIDTH; i ++ ) {
+
+			let meta = 0;
+			if ( nodeBits >> i & 1 ) {
+
+				meta = 0x20 | ( 24 + i );
+
+			} else if ( slots[ i ] !== - 1 ) {
+
+				const leafCount = counts[ i ];
+				meta = ( ( 1 << leafCount ) - 1 ) << 5 | leafPrimitives;
+				leafPrimitives += leafCount;
+				if ( order ) {
+
+					for ( let j = 0; j < leafCount; j ++ ) order[ primitiveWriteOffset + j ] = starts[ i ] + j + primitiveOffset;
+
+				}
+
+				primitiveWriteOffset += leafCount;
+
+			}
+
+			targetU8[ n32 * 4 + META_OFFSET + i ] = meta;
+
+		}
+
+		targetU32[ n32 + EXPONENTS_OFFSET ] = ( exponents | ( nodeBits << 24 ) ) >>> 0;
+		targetU32[ n32 + CHILD_BASE_OFFSET ] = childBase;
+		if ( ! boundsOnly ) targetU32[ n32 + PRIMITIVE_BASE_OFFSET ] = primitiveBase + primitiveStride * firstPrimitive;
+
+		let child = 0;
+		for ( let i = 0; i < NODE_WIDTH; i ++ ) {
+
+			if ( nodeBits >> i & 1 ) {
+
+				visit( slots[ i ], starts[ i ], counts[ i ], childBase + child ++ );
+
+			}
+
+		}
 
 	}
 
@@ -357,31 +592,36 @@ function dereferenceIndex( indexAttr, indirectBuffer ) {
 }
 
 /**
- * Packs the TLAS into the shared node buffer, encoding each leaf as a TLAS leaf from its
- * `primitiveInfo` entry.
+ * Packs the TLAS into the shared node buffer. Its primitives are numbered in the order the nodes
+ * reference them, and a record of two words is written per primitive in that order to "records":
+ * the node the GPU enters its BLAS at and its object index.
  *
  * @private
  * @param {Object} bvh
- * @param {Array|null} primitiveInfo - Per-primitive `{ objectIndex, nodeOffset }` used to encode TLAS
- * leaves. Pass null to write only the node bounds and leave the existing node data in place, as when
- * refreshing a refit tree whose topology is unchanged.
+ * @param {Array|null} primitiveInfo - Per-primitive `{ objectIndex, nodeOffset }` to write the records
+ * from. Pass null to write only the node bounds, as when refreshing a refit tree whose topology is
+ * unchanged.
  * @param {number} nodeWriteOffset
  * @param {ArrayBuffer} target
+ * @param {Uint32Array|null} records - Where the records are written.
+ * @param {number} recordsOffset - The index of the first record in the buffer the GPU reads them from, in words.
  */
-export function appendBVHData( bvh, primitiveInfo, nodeWriteOffset, target ) {
+export function appendBVHData( bvh, primitiveInfo, nodeWriteOffset, target, records = null, recordsOffset = 0 ) {
 
 	const root = bvh._roots[ 0 ];
-	const rootU32 = new Uint32Array( root );
-	packNodes( root, 0, nodeWriteOffset, target, primitiveInfo && ( ( leaf, child ) => {
+	const order = primitiveInfo && new Uint32Array( primitiveInfo.length );
+	packNodes( root, 0, nodeWriteOffset, target, { order, primitiveBase: recordsOffset, primitiveStride: 2, keepOrder: true, boundsOnly: ! primitiveInfo } );
+	if ( primitiveInfo ) {
 
-		// TLAS leaf - stores the cluster subtree's node index, which the GPU enters directly as the
-		// BLAS entry node, and the object index.
-		const { objectIndex, nodeOffset } = primitiveInfo[ rootU32[ leaf * UINT32_PER_NODE + 6 ] ];
-		child.kind = TLAS_LEAF_KIND;
-		child.index = nodeOffset;
-		child.data = objectIndex;
+		for ( let i = 0; i < order.length; i ++ ) {
 
-	} ) );
+			const { objectIndex, nodeOffset } = primitiveInfo[ order[ i ] ];
+			records[ 2 * i ] = nodeOffset;
+			records[ 2 * i + 1 ] = objectIndex;
+
+		}
+
+	}
 
 }
 
@@ -415,7 +655,8 @@ export function getRootPrimitiveRange( root ) {
 
 /**
  * Packs the subtree of a BVH root into the shared node buffer, rebasing leaf triangle offsets by
- * "geometryOffset".
+ * "geometryOffset". The triangles are numbered in the order the nodes reference them, and "order" is
+ * set to the triangle that goes at each of those positions.
  *
  * @private
  * @param {ArrayBuffer} root - The BVH root's packed node buffer.
@@ -423,26 +664,18 @@ export function getRootPrimitiveRange( root ) {
  * @param {number} geometryOffset - Triangle base added to leaf offsets.
  * @param {number} nodeWriteOffset - Node index in "target" to write the subtree root to.
  * @param {ArrayBuffer} target
+ * @param {Uint32Array} order - The triangle at each position of the packed index data.
  */
-export function appendBVHSubtree( root, subtreeStart, geometryOffset, nodeWriteOffset, target ) {
+export function appendBVHSubtree( root, subtreeStart, geometryOffset, nodeWriteOffset, target, order ) {
 
-	const rootU16 = new Uint16Array( root );
-	const rootU32 = new Uint32Array( root );
-	packNodes( root, subtreeStart, nodeWriteOffset, target, ( leaf, child ) => {
-
-		// mesh leaf - rebase the triangle offset into the packed index buffer
-		const l32 = leaf * UINT32_PER_NODE;
-		child.kind = LEAF_KIND;
-		child.index = rootU32[ l32 + 6 ] + geometryOffset;
-		child.data = rootU16[ l32 * 2 + 14 ];
-
-	} );
+	packNodes( root, subtreeStart, nodeWriteOffset, target, { primitiveOffset: geometryOffset, order } );
 
 }
 
 /**
  * Writes the triangle index data for a BVH's geometry into the shared index buffer, rebasing the
- * indices into the packed attribute buffer.
+ * indices into the packed attribute buffer. The triangles are written in "order", the triangle of
+ * the BVH at each position.
  *
  * @private
  * @param {Object} bvh
@@ -450,33 +683,25 @@ export function appendBVHSubtree( root, subtreeStart, geometryOffset, nodeWriteO
  * @param {number} valueOffset
  * @param {number} writeOffset
  * @param {Uint32Array} target
+ * @param {Uint32Array} order
  */
-export function appendIndexData( bvh, range, valueOffset, writeOffset, target ) {
+export function appendIndexData( bvh, range, valueOffset, writeOffset, target, order ) {
 
 	const { geometry } = bvh;
-	const { start, count, vertexStart } = range;
-	if ( bvh.indirect ) {
+	const { start, vertexStart } = range;
+	const dereferencedIndex = bvh.indirect ? dereferenceIndex( geometry.index, bvh._indirectBuffer ) : null;
+	const index = geometry.index;
+	for ( let i = 0, l = order.length; i < l; i ++ ) {
 
-		const dereferencedIndex = dereferenceIndex( geometry.index, bvh._indirectBuffer );
-		for ( let i = 0; i < dereferencedIndex.length; i ++ ) {
+		const from = 3 * order[ i ];
+		for ( let c = 0; c < 3; c ++ ) {
 
-			target[ i + writeOffset ] = dereferencedIndex[ i ] - vertexStart + valueOffset;
+			let value;
+			if ( dereferencedIndex ) value = dereferencedIndex[ from + c ] - vertexStart;
+			else if ( index ) value = index.getX( from + c + start ) - vertexStart;
+			else value = from + c + start;
 
-		}
-
-	} else if ( geometry.index ) {
-
-		for ( let i = 0; i < count; i ++ ) {
-
-			target[ i + writeOffset ] = geometry.index.getX( i + start ) - vertexStart + valueOffset;
-
-		}
-
-	} else {
-
-		for ( let i = 0; i < count; i ++ ) {
-
-			target[ i + writeOffset ] = i + start + valueOffset;
+			target[ 3 * i + c + writeOffset ] = value + valueOffset;
 
 		}
 

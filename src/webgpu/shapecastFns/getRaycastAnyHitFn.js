@@ -2,7 +2,7 @@
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
-import { rayNodeDistance, rayTriangleDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeHits, rayTriangleDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastAnyHit` shapecast function: returns whether the ray hits any triangle, ending
@@ -22,11 +22,17 @@ export function getRaycastAnyHitFn( bvhData ) {
 		name: 'bvh_RaycastAnyHitTraversal',
 		shapeStruct: traversalRayStruct,
 
-		nodeDistanceFn: wgslTagFn/* wgsl */`
-			fn rayNodeDistanceAnyHit( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct } ) -> vec4f {
+		nodeHitsFn: wgslTagFn/* wgsl */`
+			fn rayNodeHitsAnyHit( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct }, octinv4: u32 ) -> u32 {
 
-				let dist = ${ rayNodeDistance }( ray, node ) * ray.distScale;
-				return select( dist, vec4f( - 1.0 ), dist >= vec4f( ray.maxDist ) );
+				return ${ rayNodeHits }( ray, node, octinv4, ray.maxDist );
+
+			}
+		`,
+		octantFn: wgslTagFn/* wgsl */`
+			fn rayOctantAnyHit( ray: ${ traversalRayStruct } ) -> u32 {
+
+				return ray.octant;
 
 			}
 		`,
