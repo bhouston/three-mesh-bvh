@@ -6,26 +6,24 @@ export const bvhNodeBoundsStruct = new StructTypeNode( {
 }, 'BVHBoundingBox' );
 bvhNodeBoundsStruct.getLength = () => 6;
 
-// A node is four wide and stores the bounds of its children, so they are tested where the node is
-// fetched, quantized to 8 bits per axis: a child spans "origin + bounds * 2 ^ exponent". "bounds"
-// holds one side of the four children per word, the minimums on x, y and z and then the maximums,
-// and an unused child has a minimum above its maximum. "exponents" holds the biased exponent of each
-// axis. A child is 16 bits of "childHigh" above a word of "childLow": 2 bits of kind, then its node
-// index, its first triangle and triangle count, or its BLAS entry node and object index.
+// A node is the compressed wide node of "BVH8_CWBVH" of tinybvh. It stores the bounds of its eight
+// children, so they are tested where the node is fetched, quantized to 8 bits per axis: a child spans
+// "origin + bounds * 2 ^ exponent". "exponents" holds the biased exponent of each axis and, in its
+// top byte, a bit per child that is a node. The child nodes follow each other from "childBase" and the
+// primitives of the leaf children from "primitiveBase". "meta" holds a byte per child: 0 for an unused
+// child, "0x20 | ( 24 + slot )" for a node, and for a leaf its primitive count in unary above the
+// offset of its first primitive. "lo" and "hi" hold the minimums and maximums of the eight children
+// per pair of words, on x, y and z, and an unused child has a minimum above its maximum.
 export const bvhNodeStruct = new StructTypeNode( {
 	origin: 'vec3f',
 	exponents: 'uint',
-	bounds: 'array<u32, 6>',
-	childLow: 'array<u32, 4>',
-	childHigh: 'array<u32, 2>',
+	childBase: 'uint',
+	primitiveBase: 'uint',
+	childMeta: 'array<u32, 2>',
+	lo: 'array<u32, 6>',
+	hi: 'array<u32, 6>',
 }, 'BVHNode' );
-bvhNodeStruct.getLength = () => 16;
-
-// the bounds of the four children of a node per axis, each vector holding that axis of them all
-export const bvhChildBoundsStruct = new StructTypeNode( {
-	min: 'array<vec4f, 3>',
-	max: 'array<vec4f, 3>',
-}, 'BVHChildBounds' );
+bvhNodeStruct.getLength = () => 20;
 
 // "indexOffset" and "attributesOffset" are where the object's geometry index and vertex attributes
 // start in the geometry buffer, in 32-bit words. Triangle and vertex indices are relative to them.

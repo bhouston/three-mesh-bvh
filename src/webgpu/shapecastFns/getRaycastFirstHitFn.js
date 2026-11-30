@@ -1,7 +1,7 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct } from '../tsl/structs.js';
-import { rayNodeDistance, rayTriangleDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeHits, rayTriangleDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastFirstHit` shapecast function: traverses the BVH front to back and returns the
@@ -22,8 +22,8 @@ export function getRaycastFirstHitFn( bvhData ) {
 		shapeStruct: traversalRayStruct,
 		resultStruct: rayIntersectionResultStruct,
 
-		nodeDistanceFn: wgslTagFn/* wgsl */`
-			fn rayNodeDistance( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> vec4f {
+		nodeHitsFn: wgslTagFn/* wgsl */`
+			fn rayNodeHits( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct }, octinv4: u32, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> u32 {
 
 				// skip the bounds beyond the end of the ray or the closest hit so far
 				var limit = ray.maxDist;
@@ -33,8 +33,14 @@ export function getRaycastFirstHitFn( bvhData ) {
 
 				}
 
-				let dist = ${ rayNodeDistance }( ray, node ) * ray.distScale;
-				return select( dist, vec4f( - 1.0 ), dist >= vec4f( limit ) );
+				return ${ rayNodeHits }( ray, node, octinv4, limit );
+
+			}
+		`,
+		octantFn: wgslTagFn/* wgsl */`
+			fn rayOctant( ray: ${ traversalRayStruct } ) -> u32 {
+
+				return ray.octant;
 
 			}
 		`,
