@@ -81,6 +81,7 @@ export function getShapecastFn( bvhData, options ) {
 		nodeHitsFn = null,
 		octantFn = null,
 		intersectRangeFn,
+		intersectPrimitiveFn = null,
 		transformShapeFn = null,
 		transformResultFn = null,
 		resetShapeFn = null,
@@ -159,6 +160,11 @@ export function getShapecastFn( bvhData, options ) {
 		`;
 
 	}
+
+	// a leaf is tested one primitive at a time, from the bits of the hit mask
+	const primitiveSnippet = intersectPrimitiveFn ?
+		wgslTagCode/* wgsl */`${ intersectPrimitiveFn }( localShape, tgroup.x + primitiveIndex, indexOffset, attributesOffset, ${ resultArg } )` :
+		wgslTagCode/* wgsl */`${ intersectRangeFn }( localShape, tgroup.x + primitiveIndex, 1u, indexOffset, attributesOffset, ${ resultArg } )`;
 
 	// the inverted octant of the shape in each byte, as the hit mask orders the child nodes by it
 	const octinvSnippet = octantFn ? wgslTagCode/* wgsl */`( 7u - ${ octantFn }( localShape ) ) * 0x01010101u` : '0x07070707u';
@@ -257,7 +263,7 @@ export function getShapecastFn( bvhData, options ) {
 						tgroup.y &= ~ ( 1u << primitiveIndex );
 
 						// Cast bool callbacks to u32 to preserve their existing hit / miss behavior.
-						let rangeResult = u32( ${ intersectRangeFn }( localShape, tgroup.x + primitiveIndex, 1u, indexOffset, attributesOffset, ${ resultArg } ) );
+						let rangeResult = u32( ${ primitiveSnippet } );
 						blasDidHit = rangeResult != ${ NOT_INTERSECTED }u || blasDidHit;
 						if ( rangeResult == ${ STOP_TRAVERSAL }u ) {
 

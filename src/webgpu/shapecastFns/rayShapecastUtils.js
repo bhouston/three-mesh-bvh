@@ -62,6 +62,27 @@ export const nodeHitMask = wgslTagFn/* wgsl */`
 	}
 `;
 
+// The hit mask of four of the eight children of a node for a ray: "lo" and "hi" hold their bounds on
+// each axis, "idir" and "orig" give the distance to a quantized plane and "tmax" is where the ray ends.
+const rayHalfHits = wgslTagFn/* wgsl */`
+	fn bvh_rayHalfHits( meta4: u32, octinv4: u32, lo: vec3u, hi: vec3u, neg: vec3<bool>, idir: vec3f, orig: vec3f, tmax: f32 ) -> u32 {
+
+		// the ray enters through the side facing it
+		let near = select( lo, hi, neg );
+		let far = select( hi, lo, neg );
+		let tminx = ${ unpackBounds }( near.x ) * idir.x + orig.x;
+		let tmaxx = ${ unpackBounds }( far.x ) * idir.x + orig.x;
+		let tminy = ${ unpackBounds }( near.y ) * idir.y + orig.y;
+		let tmaxy = ${ unpackBounds }( far.y ) * idir.y + orig.y;
+		let tminz = ${ unpackBounds }( near.z ) * idir.z + orig.z;
+		let tmaxz = ${ unpackBounds }( far.z ) * idir.z + orig.z;
+		let cmin = max( max( max( tminx, tminy ), tminz ), vec4f( 0.0 ) );
+		let cmax = min( min( min( tmaxx, tmaxy ), tmaxz ), vec4f( tmax ) );
+		return ${ nodeHitMask }( meta4, octinv4, cmin <= cmax );
+
+	}
+`;
+
 // Returns the hit mask of a node for a ray: the children whose bounds it enters nearer than "limit",
 // a distance in world space. This is the node test of "traverse_cwbvh" of tinybvh: the ray is tested
 // against the quantized bounds without unpacking them, four children at a time.
@@ -74,28 +95,9 @@ export const rayNodeHits = wgslTagFn/* wgsl */`
 		let orig = ( node.origin - ray.origin ) * ray.invDirection - idir;
 		let tmax = limit / ray.distScale;
 		let neg = ray.invDirection < vec3f( 0.0 );
-
-		var hitmask = 0u;
-		for ( var h = 0u; h < 2u; h ++ ) {
-
-			// the ray enters through the side facing it
-			let lo = vec3u( node.lo[ h ], node.lo[ 2u + h ], node.lo[ 4u + h ] );
-			let hi = vec3u( node.hi[ h ], node.hi[ 2u + h ], node.hi[ 4u + h ] );
-			let near = select( lo, hi, neg );
-			let far = select( hi, lo, neg );
-			let tminx = ${ unpackBounds }( near.x ) * idir.x + orig.x;
-			let tmaxx = ${ unpackBounds }( far.x ) * idir.x + orig.x;
-			let tminy = ${ unpackBounds }( near.y ) * idir.y + orig.y;
-			let tmaxy = ${ unpackBounds }( far.y ) * idir.y + orig.y;
-			let tminz = ${ unpackBounds }( near.z ) * idir.z + orig.z;
-			let tmaxz = ${ unpackBounds }( far.z ) * idir.z + orig.z;
-			let cmin = max( max( max( tminx, tminy ), tminz ), vec4f( 0.0 ) );
-			let cmax = min( min( min( tmaxx, tmaxy ), tmaxz ), vec4f( tmax ) );
-			hitmask |= ${ nodeHitMask }( node.childMeta[ h ], octinv4, cmin <= cmax );
-
-		}
-
-		return hitmask;
+		return
+			${ rayHalfHits }( node.childMeta[ 0 ], octinv4, vec3u( node.lo[ 0 ], node.lo[ 2 ], node.lo[ 4 ] ), vec3u( node.hi[ 0 ], node.hi[ 2 ], node.hi[ 4 ] ), neg, idir, orig, tmax ) |
+			${ rayHalfHits }( node.childMeta[ 1 ], octinv4, vec3u( node.lo[ 1 ], node.lo[ 3 ], node.lo[ 5 ] ), vec3u( node.hi[ 1 ], node.hi[ 3 ], node.hi[ 5 ] ), neg, idir, orig, tmax );
 
 	}
 `;
