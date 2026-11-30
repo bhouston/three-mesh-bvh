@@ -279,6 +279,12 @@ constructor(
 		// terminate early if the heuristic determines.
 		targetLeafSize = 10: number,
 
+		// The cost of testing a primitive relative to that of testing the
+		// bounds of a node, which the `SAH` strategy weighs a split against.
+		// A lower cost ends leaves sooner, for fewer nodes and more
+		// primitives per leaf.
+		primitiveIntersectCost = 1.25: number,
+
 		// Set `geometry.boundingBox` if not already present.
 		setBoundingBox = true: boolean,
 

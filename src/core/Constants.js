@@ -81,6 +81,7 @@ export const DEFAULT_OPTIONS = {
 	strategy: CENTER,
 	maxDepth: 40,
 	targetLeafSize: 10,
+	primitiveIntersectCost: PRIMITIVE_INTERSECT_COST,
 	useSharedArrayBuffer: false,
 	setBoundingBox: true,
 	onProgress: null,

@@ -418,7 +418,7 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 		const geometry = new BufferGeometry();
 		geometry.setAttribute( 'position', new BufferAttribute( new Float32Array( positions ), 3 ) );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH, targetLeafSize: 1, spatialSplits: true } );
+		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH, targetLeafSize: 1, primitiveIntersectCost: 1, spatialSplits: true } );
 
 		const references = geometry.boundsTree._indirectBuffer;
 		expect( references.length ).toBeGreaterThan( 128 );

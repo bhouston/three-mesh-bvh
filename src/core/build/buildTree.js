@@ -28,6 +28,7 @@ export function buildTree( bvh, primitiveBounds, offset, count, options, loadRan
 		targetLeafSize,
 		_strictLeafSize = Infinity,
 		strategy,
+		primitiveIntersectCost,
 		onProgress,
 		useSharedArrayBuffer = false,
 	} = options;
@@ -101,7 +102,7 @@ export function buildTree( bvh, primitiveBounds, offset, count, options, loadRan
 		}
 
 		// Find where to split the volume
-		const split = getOptimalSplit( _nodeBounds, _centroidBounds, primitiveBounds, offset, count, strategy );
+		const split = getOptimalSplit( _nodeBounds, _centroidBounds, primitiveBounds, offset, count, strategy, primitiveIntersectCost );
 		let splitOffset = split.axis === - 1 ? - 1 : partition( partitionBuffer, partitionStride, primitiveBounds, offset, count, split );
 
 		// If the heuristic can't produce a usable split then make a leaf unless the strict guarantee requires the split -

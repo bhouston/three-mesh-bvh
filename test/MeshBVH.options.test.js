@@ -432,6 +432,30 @@ describe( 'Options', () => {
 
 	} );
 
+	describe( 'primitiveIntersectCost', () => {
+
+		it( 'should end the leaves of the SAH strategy sooner when lower.', () => {
+
+			const count = cost => {
+
+				let leaves = 0;
+				const bvh = new MeshBVH( geometry.clone(), { strategy: SAH, targetLeafSize: 1, primitiveIntersectCost: cost } );
+				bvh.traverse( ( depth, isLeaf ) => {
+
+					leaves += isLeaf ? 1 : 0;
+
+				} );
+				return leaves;
+
+			};
+
+			expect( count( 1 ) ).toBeLessThan( count( 1.25 ) );
+			expect( count( 1.25 ) ).toBe( count( undefined ) );
+
+		} );
+
+	} );
+
 	describe( 'spatialSplits', () => {
 
 		// long, thin triangles that cross the bounds of each other
