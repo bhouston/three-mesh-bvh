@@ -81,6 +81,47 @@ export function getRaycastFirstHitFn( bvhData ) {
 
 			}
 		`,
+		// EXPERIMENT: one triangle with nothing called, for the inline triangle records only. The
+		// vertex indices are left to "transformResult", which runs once per object that is hit.
+		intersectPrimitiveFn: bvhData.inlineTriangles ? wgslTagFn/* wgsl */`
+			fn intersectTriangle( ray: ${ traversalRayStruct }, ti: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> bool {
+
+				let base = indexOffset + ti * 3u;
+				let edge1 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
+				let edge2 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
+				let a = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz );
+				let n = cross( edge1, edge2 );
+				let det = - dot( ray.direction, n );
+				let invdet = 1.0 / det;
+				let AO = ray.origin - a;
+				let DAO = cross( AO, ray.direction );
+				let u = dot( edge2, DAO ) * invdet;
+				let v = - dot( edge1, DAO ) * invdet;
+				if ( ! ( abs( det ) >= 1e-15 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 ) ) {
+
+					return false;
+
+				}
+
+				// only a hit nearer than the end of the ray and the closest hit so far is recorded
+				let t = dot( AO, n ) * invdet;
+				let dist = t * ray.distScale;
+				let limit = select( ray.maxDist, min( ray.maxDist, result.dist ), result.didHit );
+				if ( ! ( t >= 0.0 && dist < limit ) ) {
+
+					return false;
+
+				}
+
+				result.didHit = true;
+				result.dist = dist;
+				result.side = sign( det );
+				result.barycoord = vec3f( 1.0 - u - v, u, v );
+				result.indices.w = ti;
+				return true;
+
+			}
+		` : null,
 		transformShapeFn: wgslTagFn/* wgsl */`
 			fn transformRay( ray: ptr<function, ${ traversalRayStruct }>, objectIndex: u32 ) -> bool {
 
@@ -100,6 +141,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 				let tri = ${ getTriangle }( hit.indices.w, object.indexOffset, object.attributesOffset );
 				let normal = hit.side * cross( tri[ 0 ], tri[ 1 ] );
 				hit.normal = normalize( ( transpose( object.inverseMatrixWorld ) * vec4f( normal, 0.0 ) ).xyz );
+				hit.indices = vec4u( ${ getTriangleIndices }( hit.indices.w, object.indexOffset ), hit.indices.w );
 				hit.objectIndex = objectIndex;
 
 			}
