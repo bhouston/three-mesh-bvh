@@ -194,6 +194,31 @@ describe( 'Workers', () => {
 
 	} );
 
+	it( 'rejects spatial splits in the parallel worker', async () => {
+
+		const error = await page.evaluate( async () => {
+
+			const worker = new window.ParallelMeshBVHWorker();
+			try {
+
+				await worker.generate( new window.THREE.BoxGeometry(), { spatialSplits: true } );
+				return null;
+
+			} catch ( e ) {
+
+				return e.message;
+
+			} finally {
+
+				worker.dispose();
+
+			}
+
+		} );
+		expect( error ).toMatch( /spatialSplits is not supported/ );
+
+	} );
+
 	it.each( [ 'ParallelMeshBVHWorker', 'GenerateMeshBVHWorker' ] )( '%s should reject a failed build and accept the next one', async name => {
 
 		const { error, built, unhandled } = await page.evaluate( async name => {

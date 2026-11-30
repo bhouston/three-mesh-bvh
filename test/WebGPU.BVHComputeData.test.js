@@ -17,7 +17,7 @@ import {
 	Vector4,
 } from 'three';
 import { appendGeometryData, getAttributeLayout } from '../src/webgpu/utils/packBVHBufferUtils.js';
-import { CENTER, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
+import { CENTER, SAH, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
 import { runTestMatrix } from './utils.js';
 
 const attributes = {
@@ -118,6 +118,37 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 	beforeAll( async () => {
 
 		( { BVHComputeData } = await import( '../src/webgpu/BVHComputeData.js' ) );
+
+	} );
+
+	it( 'packs every reference of a spatial BVH', async () => {
+
+		let seed = 1;
+		const rand = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296;
+		const positions = [];
+		for ( let i = 0; i < 128; i ++ ) {
+
+			const a = [ rand(), rand(), rand() ];
+			const b = [ rand(), rand(), rand() ];
+			positions.push( ...a, ...b, ...b.map( v => v + 0.01 * rand() ) );
+
+		}
+
+		const geometry = new BufferGeometry();
+		geometry.setAttribute( 'position', new BufferAttribute( new Float32Array( positions ), 3 ) );
+		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH, targetLeafSize: 1, spatialSplits: true } );
+		const references = geometry.boundsTree._indirectBuffer;
+		expect( references.length ).toBeGreaterThan( 128 );
+		const data = new BVHComputeData( new Mesh( geometry ), { attributes: { position: 'vec3f' } } );
+		await data.update();
+		const [ { indexOffset, attributesOffset } ] = data.getAllObjectInfo();
+		const buffer = data.storage.geometry.value.array;
+		expect( attributesOffset ).toBe( 3 * references.length );
+		references.forEach( ( triangle, i ) => {
+
+			expect( [ ...buffer.slice( indexOffset + 3 * i, indexOffset + 3 * i + 3 ) ] ).toEqual( [ 3 * triangle, 3 * triangle + 1, 3 * triangle + 2 ] );
+
+		} );
 
 	} );
 

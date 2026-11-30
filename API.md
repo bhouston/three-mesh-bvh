@@ -289,6 +289,18 @@ constructor(
 		// unmodified.
 		indirect = false: boolean,
 
+		// Also split nodes spatially, as in "Spatial Splits in Bounding Volume
+		// Hierarchies" by Stich et al, for a tree that takes fewer triangle
+		// tests to query where large or thin triangles overlap. A triangle
+		// that straddles such a split is referenced by a leaf on each side of
+		// it, so the BVH is built `indirect`, its indirect buffer is longer
+		// than the triangle count, and the queries that visit every triangle,
+		// such as `shapecast`, can visit one more than once. The build is
+		// slower, and `refit` loses the benefit as it fits every leaf to the
+		// whole of its triangles. Only supported by `MeshBVH`;
+		// `ParallelMeshBVHWorker` and `SkinnedMeshBVH` do not support it.
+		spatialSplits = false: boolean,
+
 		// Log build progress to the console.
 		verbose = true: boolean,
 
