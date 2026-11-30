@@ -31,6 +31,7 @@ export class BVHComputeData {
 
 	autogenerateBvh: boolean;
 	inlineTriangles: boolean;
+	spatialSplits: boolean;
 	attributes: Record<string, string>;
 	attributeLayout: AttributeLayout | null;
 	objects: Object3D[];
@@ -62,6 +63,7 @@ export class BVHComputeData {
 		attributes?: Record<string, string>;
 		autogenerateBvh?: boolean;
 		inlineTriangles?: boolean;
+		spatialSplits?: boolean;
 	} );
 
 	update(): Promise<void>;

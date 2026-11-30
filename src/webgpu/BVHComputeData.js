@@ -165,6 +165,10 @@ export class BVHComputeData {
 	 * order of the BVH, so a ray query reads the triangles of a leaf from one place rather than through
 	 * the index and the vertex attributes. Ray queries are faster for 36 more bytes per triangle and
 	 * one more storage buffer, `storage.triangles`, which replaces the index data of `storage.geometry`.
+	 * @param {boolean} [options.spatialSplits=false]
+	 * When true, the automatically built BVHs of meshes and batched meshes use the `spatialSplits` option
+	 * of {@link MeshBVH}. Ray queries are faster where large or thin triangles overlap, for a slower
+	 * build and index data for every leaf that a part of a triangle lies in.
 	 */
 	constructor( objects, options = {} ) {
 
@@ -172,6 +176,7 @@ export class BVHComputeData {
 			attributes = { position: 'vec4f' },
 			autogenerateBvh = true,
 			inlineTriangles = false,
+			spatialSplits = false,
 		} = options;
 
 		// convert the arguments to a list of objects
@@ -187,6 +192,7 @@ export class BVHComputeData {
 
 		this.autogenerateBvh = autogenerateBvh;
 		this.inlineTriangles = inlineTriangles;
+		this.spatialSplits = spatialSplits;
 		this.attributes = attributes;
 		this.objects = objects;
 		this.bvh = null;
@@ -414,6 +420,10 @@ export class BVHComputeData {
 					bvh: primBvh,
 					range: range,
 
+					// The words of index data. An indirect bvh references a triangle once per entry of its
+					// indirect buffer, which is more often than once if it was built with spatial splits.
+					indexCount: primBvh.indirect ? 3 * primBvh._indirectBuffer.length : range.count,
+
 					// where the geometry's index and attributes start in the geometry buffer, in 32-bit words
 					indexOffset: 0,
 					attributesOffset: 0,
@@ -422,7 +432,7 @@ export class BVHComputeData {
 
 				// the whole geometry is packed once per bvh; only referenced subtrees ( below ) contribute
 				// to the node buffer
-				indexBufferLength += data.range.count;
+				indexBufferLength += data.indexCount;
 				attributesBufferLength += data.range.vertexCount;
 				bvhInfo.push( data );
 
@@ -492,23 +502,23 @@ export class BVHComputeData {
 		let trianglesWriteOffset = 0;
 		bvhInfo.forEach( info => {
 
-			const { bvh, range } = info;
+			const { bvh, range, indexCount } = info;
 			const attributesLength = range.vertexCount * attributeLayout.stride;
 			info.indexOffset = inlineTriangles ? trianglesWriteOffset : geometryWriteOffset;
-			info.attributesOffset = geometryWriteOffset + ( inlineTriangles ? 0 : range.count );
+			info.attributesOffset = geometryWriteOffset + ( inlineTriangles ? 0 : indexCount );
 
 			const attributesBuffer = new Float32Array( geometryBuffer.buffer, info.attributesOffset * 4, attributesLength );
 			appendGeometryData( bvh, range, 0, attributesBuffer, attributeLayout, this );
 			if ( inlineTriangles ) {
 
 				appendIndexData( bvh, range, 0, info.indexOffset * 4, trianglesBuffer );
-				inlineTriangleData( range.count / 3, info.indexOffset * 4, attributesBuffer, attributeLayout, trianglesBuffer );
-				trianglesWriteOffset += range.count;
+				inlineTriangleData( indexCount / 3, info.indexOffset * 4, attributesBuffer, attributeLayout, trianglesBuffer );
+				trianglesWriteOffset += indexCount;
 
 			} else {
 
 				appendIndexData( bvh, range, 0, info.indexOffset, geometryBuffer );
-				geometryWriteOffset += range.count;
+				geometryWriteOffset += indexCount;
 
 			}
 
@@ -727,7 +737,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = `batched_${ object.geometry.uuid }_${ range.start }_${ range.count }`;
-				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, range: { ...rangeTarget } } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, spatialSplits: this.spatialSplits, range: { ...rangeTarget } } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -744,7 +754,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = geometry.uuid;
-				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, spatialSplits: this.spatialSplits } );
 				_bvhCache.set( id, bvh );
 
 			}
