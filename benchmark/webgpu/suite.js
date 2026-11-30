@@ -156,7 +156,15 @@ function makeKernel( lib, data, rays, anyHit ) {
 
 }
 
-window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ) } = {} ) => {
+// the size of the index, vertex attribute and inlined triangle data
+function geometryBytes( data ) {
+
+	const { geometry, triangles } = data.storage;
+	return geometry.proxyNode.value.array.byteLength + ( data.inlineTriangles ? triangles.proxyNode.value.array.byteLength : 0 );
+
+}
+
+window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), options = {} } = {} ) => {
 
 	const adapter = await navigator.gpu?.requestAdapter();
 	if ( ! adapter ) throw new Error( 'A hardware WebGPU adapter is required.' );
@@ -192,7 +200,7 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ) }
 		const datas = {};
 		for ( const name of names ) {
 
-			datas[ name ] = new IMPLEMENTATIONS[ name ].BVHComputeData( root );
+			datas[ name ] = new IMPLEMENTATIONS[ name ].BVHComputeData( root, options );
 			await datas[ name ].update();
 
 		}
@@ -278,6 +286,8 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ) }
 				head: mean( mrays.head ),
 				refNodeBytes: datas.ref.storage.nodes.proxyNode.value.array.byteLength,
 				headNodeBytes: datas.head.storage.nodes.proxyNode.value.array.byteLength,
+				refGeometryBytes: geometryBytes( datas.ref ),
+				headGeometryBytes: geometryBytes( datas.head ),
 			} );
 
 		}
