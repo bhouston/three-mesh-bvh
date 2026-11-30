@@ -544,11 +544,12 @@ export class MeshBVH extends GeometryBVH {
 
 		}
 
-		// a bvh built with spatial splits can reference a triangle from more than one leaf
+		// A bvh built with spatial splits can reference a triangle from more than one leaf. A
+		// triangle in overlapping groups is still hit once per material.
 		if ( this.indirect && intersects.length > 1 ) {
 
 			const faces = new Set();
-			return intersects.filter( hit => faces.size !== faces.add( hit.faceIndex ).size );
+			return intersects.filter( hit => faces.size !== faces.add( `${ hit.faceIndex },${ hit.face.materialIndex }` ).size );
 
 		}
 
