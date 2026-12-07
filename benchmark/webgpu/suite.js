@@ -1,7 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, Mesh, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute } from 'three/webgpu';
 import { storage, instanceIndex } from 'three/tsl';
-import { MeshBVH, SAH } from '/src/index.js';
 import * as head from '/src/webgpu/index.js';
 import * as ref from '/@ref/src/webgpu/index.js';
 
@@ -29,7 +28,6 @@ const SCENES = {
 	knot() {
 
 		const geometry = new TorusKnotGeometry( 1, 0.35, 2048, 256 );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		return new Mesh( geometry );
 
 	},
@@ -56,7 +54,6 @@ const SCENES = {
 
 		const geometry = new BufferGeometry();
 		geometry.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		return new Mesh( geometry );
 
 	},
@@ -66,7 +63,6 @@ const SCENES = {
 
 		const root = new Group();
 		const geometry = new TorusKnotGeometry( 1, 0.35, 512, 32 );
-		geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH } );
 		for ( let i = 0; i < 100; i ++ ) {
 
 			const mesh = new Mesh( geometry );
@@ -160,7 +156,15 @@ function makeKernel( lib, data, rays, anyHit ) {
 
 }
 
-window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ) } = {} ) => {
+// the size of the index, vertex attribute and inlined triangle data
+function geometryBytes( data ) {
+
+	const { geometry, triangles } = data.storage;
+	return geometry.proxyNode.value.array.byteLength + ( data.inlineTriangles ? triangles.proxyNode.value.array.byteLength : 0 );
+
+}
+
+window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), options = {} } = {} ) => {
 
 	const adapter = await navigator.gpu?.requestAdapter();
 	if ( ! adapter ) throw new Error( 'A hardware WebGPU adapter is required.' );
@@ -196,7 +200,7 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ) }
 		const datas = {};
 		for ( const name of names ) {
 
-			datas[ name ] = new IMPLEMENTATIONS[ name ].BVHComputeData( root );
+			datas[ name ] = new IMPLEMENTATIONS[ name ].BVHComputeData( root, options );
 			await datas[ name ].update();
 
 		}
@@ -282,6 +286,8 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ) }
 				head: mean( mrays.head ),
 				refNodeBytes: datas.ref.storage.nodes.proxyNode.value.array.byteLength,
 				headNodeBytes: datas.head.storage.nodes.proxyNode.value.array.byteLength,
+				refGeometryBytes: geometryBytes( datas.ref ),
+				headGeometryBytes: geometryBytes( datas.head ),
 			} );
 
 		}

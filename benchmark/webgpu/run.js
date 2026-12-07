@@ -1,9 +1,10 @@
 // Measures the WebGPU ray query throughput of the working tree against a git ref.
 //
-//   node benchmark/webgpu/run.js [--ref=master] [--seconds=5] [--rounds=2] [--out=results.json]
+//   node benchmark/webgpu/run.js [--ref=master] [--seconds=5] [--rounds=2] [--out=results.json] [--inlineTriangles] [--spatialSplits]
 //
 // "src/webgpu" of the ref is served beside the working tree, so both implementations trace the
-// same rays against the same scenes in one page. Requires a hardware WebGPU adapter.
+// same rays against the same scenes in one page. "--inlineTriangles" and "--spatialSplits" set those
+// options of BVHComputeData, which a ref without them ignores. Requires a hardware WebGPU adapter.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
@@ -77,17 +78,19 @@ async function main() {
 			seconds: Number( args.seconds || 5 ),
 			rounds: Number( args.rounds || 2 ),
 			scenes: args.scenes?.split( ',' ),
+			options: { inlineTriangles: 'inlineTriangles' in args, spatialSplits: 'spatialSplits' in args },
 		} );
 		result.ref = execFileSync( GIT, [ 'rev-parse', ref ], { encoding: 'utf8' } ).trim();
 		result.head = execFileSync( GIT, [ 'rev-parse', 'HEAD' ], { encoding: 'utf8' } ).trim();
 		result.browser = await browser.version();
 
-		console.log( `\n| Scene | Rays | ${ ref } Mrays/s | HEAD Mrays/s | Change | ${ ref } node MB | HEAD node MB |` );
+		console.log( `\n| Scene | Rays | ${ ref } Mrays/s | HEAD Mrays/s | Change | ${ ref } MB | HEAD MB |` );
+		const megabytes = ( nodes, geometry ) => ( ( nodes + geometry ) / 2 ** 20 ).toFixed( 2 );
 		console.log( '| --- | --- | ---: | ---: | ---: | ---: | ---: |' );
 		result.summary.forEach( r => {
 
 			const change = ( 100 * ( r.head / r.ref - 1 ) ).toFixed( 1 );
-			console.log( `| ${ r.scene } | ${ r.rays } | ${ r.ref.toFixed( 2 ) } | ${ r.head.toFixed( 2 ) } | ${ change > 0 ? '+' : '' }${ change }% | ${ ( r.refNodeBytes / 2 ** 20 ).toFixed( 2 ) } | ${ ( r.headNodeBytes / 2 ** 20 ).toFixed( 2 ) } |` );
+			console.log( `| ${ r.scene } | ${ r.rays } | ${ r.ref.toFixed( 2 ) } | ${ r.head.toFixed( 2 ) } | ${ change > 0 ? '+' : '' }${ change }% | ${ megabytes( r.refNodeBytes, r.refGeometryBytes ) } | ${ megabytes( r.headNodeBytes, r.headGeometryBytes ) } |` );
 
 		} );
 
