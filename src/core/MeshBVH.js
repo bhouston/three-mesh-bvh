@@ -64,6 +64,8 @@ const _getters = [ 'getX', 'getY', 'getZ' ];
  * @property {Int32Array|Uint32Array|Uint16Array|null} index - Serialized geometry index buffer.
  * @property {Uint32Array|Uint16Array|null} indirectBuffer - Indirect primitive index buffer, or `null`
  *   if the BVH was not built in indirect mode.
+ * @property {boolean} repeatedPrimitives - Whether the indirect buffer references a primitive more
+ *   than once, as that of a BVH built with `spatialSplits` can.
  */
 
 /**
@@ -125,6 +127,7 @@ export class MeshBVH extends GeometryBVH {
 			roots: null,
 			index: null,
 			indirectBuffer: null,
+			repeatedPrimitives: bvh._repeatedPrimitives,
 		};
 		if ( options.cloneBuffers ) {
 
@@ -182,6 +185,7 @@ export class MeshBVH extends GeometryBVH {
 		const bvh = new MeshBVH( geometry, { ...options, [ SKIP_GENERATION ]: true } );
 		bvh._roots = roots;
 		bvh._indirectBuffer = indirectBuffer || null;
+		bvh._repeatedPrimitives = Boolean( data.repeatedPrimitives );
 
 		if ( options.setIndex ) {
 
@@ -546,7 +550,7 @@ export class MeshBVH extends GeometryBVH {
 
 		// A bvh built with spatial splits can reference a triangle from more than one leaf. A
 		// triangle in overlapping groups is still hit once per material.
-		if ( this.indirect && intersects.length > 1 ) {
+		if ( this._repeatedPrimitives && intersects.length > 1 ) {
 
 			const faces = new Set();
 			return intersects.filter( hit => faces.size !== faces.add( `${ hit.faceIndex },${ hit.face.materialIndex }` ).size );
