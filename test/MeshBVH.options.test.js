@@ -535,6 +535,42 @@ describe( 'Options', () => {
 
 		} );
 
+		it( 'should return one hit per triangle, also once deserialized, and leave the hits of other indirect bvhs as they are.', () => {
+
+			const slivers = createSlivers();
+			const bvh = new MeshBVH( slivers, { strategy: SAH, targetLeafSize: 1, spatialSplits: true } );
+			const deserialized = MeshBVH.deserialize( MeshBVH.serialize( bvh ), slivers, { setIndex: false } );
+			const indirect = new MeshBVH( createSlivers(), { strategy: SAH, indirect: true } );
+			expect( bvh._repeatedPrimitives ).toBe( true );
+			expect( deserialized._repeatedPrimitives ).toBe( true );
+			expect( indirect._repeatedPrimitives ).toBe( false );
+			expect( MeshBVH.deserialize( MeshBVH.serialize( indirect ), indirect.geometry, { setIndex: false } )._repeatedPrimitives ).toBe( false );
+
+			let seed = 3;
+			const rand = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296;
+			const ray = new Ray();
+			let hits = 0;
+			for ( let i = 0; i < 200; i ++ ) {
+
+				ray.origin.set( rand(), rand(), rand() );
+				ray.direction.set( rand() - 0.5, rand() - 0.5, rand() - 0.5 ).normalize();
+
+				const faces = indirect.raycast( ray, DoubleSide ).map( hit => hit.faceIndex ).sort( ( a, b ) => a - b );
+				expect( new Set( faces ).size ).toBe( faces.length );
+				for ( const candidate of [ bvh, deserialized ] ) {
+
+					expect( candidate.raycast( ray, DoubleSide ).map( hit => hit.faceIndex ).sort( ( a, b ) => a - b ) ).toEqual( faces );
+
+				}
+
+				hits += faces.length;
+
+			}
+
+			expect( hits ).toBeGreaterThan( 200 );
+
+		} );
+
 	} );
 
 	describe( 'range', () => {

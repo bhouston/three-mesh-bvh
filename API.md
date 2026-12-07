@@ -1534,6 +1534,15 @@ indirectBuffer: Uint32Array | Uint16Array | null
 Indirect primitive index buffer, or `null`
   if the BVH was not built in indirect mode.
 
+### .repeatedPrimitives
+
+```js
+repeatedPrimitives: boolean
+```
+
+Whether the indirect buffer references a primitive more
+  than once, as that of a BVH built with `spatialSplits` can.
+
 ## Extension Utilities
 
 ### acceleratedRaycast

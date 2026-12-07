@@ -154,6 +154,10 @@ export class GeometryBVH extends BVH {
 		this.primitiveBufferStride = null;
 		this._indirectBuffer = null;
 
+		// whether the indirect buffer references a primitive more than once, which only a build with
+		// spatial splits does
+		this._repeatedPrimitives = false;
+
 		options = {
 			...DEFAULT_OPTIONS,
 			...options,

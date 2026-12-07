@@ -192,6 +192,7 @@ export function buildSpatialTree( bvh, options ) {
 	const indirectBuffer = new IndirectConstructor( new BufferConstructor( referenceCount * IndirectConstructor.BYTES_PER_ELEMENT ) );
 	indirectBuffer.set( primitives.subarray( 0, referenceCount ) );
 	bvh._indirectBuffer = indirectBuffer;
+	bvh._repeatedPrimitives = referenceCount > count;
 
 	return buffer.slice( 0, nodeCount * BYTES_PER_NODE );
 
