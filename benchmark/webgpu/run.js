@@ -84,13 +84,21 @@ async function main() {
 		result.head = execFileSync( GIT, [ 'rev-parse', 'HEAD' ], { encoding: 'utf8' } ).trim();
 		result.browser = await browser.version();
 
-		console.log( `\n| Scene | Rays | ${ ref } Mrays/s | HEAD Mrays/s | Change | ${ ref } MB | HEAD MB |` );
-		const megabytes = ( nodes, geometry ) => ( ( nodes + geometry ) / 2 ** 20 ).toFixed( 2 );
-		console.log( '| --- | --- | ---: | ---: | ---: | ---: | ---: |' );
+		console.log( `\n| Scene | Rays | ${ ref } Mrays/s | HEAD Mrays/s | Change |` );
+		console.log( '| --- | --- | ---: | ---: | ---: |' );
 		result.summary.forEach( r => {
 
 			const change = ( 100 * ( r.head / r.ref - 1 ) ).toFixed( 1 );
-			console.log( `| ${ r.scene } | ${ r.rays } | ${ r.ref.toFixed( 2 ) } | ${ r.head.toFixed( 2 ) } | ${ change > 0 ? '+' : '' }${ change }% | ${ megabytes( r.refNodeBytes, r.refGeometryBytes ) } | ${ megabytes( r.headNodeBytes, r.headGeometryBytes ) } |` );
+			console.log( `| ${ r.scene } | ${ r.rays } | ${ r.ref.toFixed( 2 ) } | ${ r.head.toFixed( 2 ) } | ${ change > 0 ? '+' : '' }${ change }% |` );
+
+		} );
+
+		console.log( `\n| Scene | ${ ref } build ms | HEAD build ms | ${ ref } MB | HEAD MB |` );
+		const megabytes = ( nodes, geometry ) => ( ( nodes + geometry ) / 2 ** 20 ).toFixed( 2 );
+		console.log( '| --- | ---: | ---: | ---: | ---: |' );
+		result.scenes.forEach( r => {
+
+			console.log( `| ${ r.scene } | ${ r.refBuildMs.toFixed( 0 ) } | ${ r.headBuildMs.toFixed( 0 ) } | ${ megabytes( r.refNodeBytes, r.refGeometryBytes ) } | ${ megabytes( r.headNodeBytes, r.headGeometryBytes ) } |` );
 
 		} );
 

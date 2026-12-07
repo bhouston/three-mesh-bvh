@@ -189,6 +189,7 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 	const failures = [];
 	const trials = [];
 	const summary = [];
+	const sceneSummary = [];
 	device.addEventListener( 'uncapturederror', event => failures.push( { gpuError: event.error.message } ) );
 
 	for ( const scene of scenes ) {
@@ -199,10 +200,15 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 		const box = new Box3().setFromObject( root );
 		const names = Object.keys( IMPLEMENTATIONS );
 		const datas = {};
+		const buildMs = {};
 		for ( const name of names ) {
 
+			// ponytail: one build each and the first also warms up the shared core library, so
+			// this only shows large differences. Repeat the builds if small ones matter.
+			const start = performance.now();
 			datas[ name ] = new IMPLEMENTATIONS[ name ].BVHComputeData( root, options );
 			await datas[ name ].update();
+			buildMs[ name ] = performance.now() - start;
 
 		}
 
@@ -285,13 +291,19 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 				rays: rayKind,
 				ref: mean( mrays.ref ),
 				head: mean( mrays.head ),
-				refNodeBytes: datas.ref.storage.nodes.proxyNode.value.array.byteLength,
-				headNodeBytes: datas.head.storage.nodes.proxyNode.value.array.byteLength,
-				refGeometryBytes: geometryBytes( datas.ref ),
-				headGeometryBytes: geometryBytes( datas.head ),
 			} );
 
 		}
+
+		sceneSummary.push( {
+			scene,
+			refBuildMs: buildMs.ref,
+			headBuildMs: buildMs.head,
+			refNodeBytes: datas.ref.storage.nodes.proxyNode.value.array.byteLength,
+			headNodeBytes: datas.head.storage.nodes.proxyNode.value.array.byteLength,
+			refGeometryBytes: geometryBytes( datas.ref ),
+			headGeometryBytes: geometryBytes( datas.head ),
+		} );
 
 		names.forEach( name => datas[ name ].dispose() );
 
@@ -299,6 +311,6 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 
 	renderer.dispose();
 	device.destroy();
-	return { adapter: adapterInfo, rayCount: RAY_COUNT, batchSize: BATCH_SIZE, summary, trials, failures };
+	return { adapter: adapterInfo, rayCount: RAY_COUNT, batchSize: BATCH_SIZE, summary, scenes: sceneSummary, trials, failures };
 
 };
