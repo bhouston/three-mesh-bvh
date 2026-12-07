@@ -1,6 +1,6 @@
 // Measures the WebGPU ray query throughput of the working tree against a git ref.
 //
-//   node benchmark/webgpu/run.js [--ref=master] [--seconds=5] [--rounds=2] [--out=results.json] [--inlineTriangles] [--spatialSplits]
+//   node benchmark/webgpu/run.js [--ref=master] [--seconds=5] [--rounds=2] [--out=results.json] [--eye=x,y,z] [--inlineTriangles] [--spatialSplits]
 //
 // "src/webgpu" of the ref is served beside the working tree, so both implementations trace the
 // same rays against the same scenes in one page. "--inlineTriangles" and "--spatialSplits" set those
@@ -78,6 +78,7 @@ async function main() {
 			seconds: Number( args.seconds || 5 ),
 			rounds: Number( args.rounds || 2 ),
 			scenes: args.scenes?.split( ',' ),
+			eye: args.eye?.split( ',' ).map( Number ),
 			options: { inlineTriangles: 'inlineTriangles' in args, spatialSplits: 'spatialSplits' in args },
 		} );
 		result.ref = execFileSync( GIT, [ 'rev-parse', ref ], { encoding: 'utf8' } ).trim();
