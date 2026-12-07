@@ -1,6 +1,7 @@
 import { Box3, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, Mesh, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute } from 'three/webgpu';
 import { storage, instanceIndex } from 'three/tsl';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as head from '/src/webgpu/index.js';
 import * as ref from '/@ref/src/webgpu/index.js';
 
@@ -194,7 +195,12 @@ function geometryBytes( data ) {
 
 }
 
-window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), eye, options = {} } = {} ) => {
+window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {} } = {} ) => {
+
+	// a glTF file is a scene of its own, as the generated scenes lack the large and thin triangles
+	// of real models
+	if ( model ) SCENES.model = async () => ( await new GLTFLoader().loadAsync( model ) ).scene;
+	scenes = scenes || Object.keys( SCENES );
 
 	const adapter = await navigator.gpu?.requestAdapter();
 	if ( ! adapter ) throw new Error( 'A hardware WebGPU adapter is required.' );
@@ -223,7 +229,7 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 
 	for ( const scene of scenes ) {
 
-		const root = SCENES[ scene ]();
+		const root = await SCENES[ scene ]();
 		root.updateMatrixWorld( true );
 
 		// by default the camera looks at the scene from outside of it

@@ -1,10 +1,12 @@
 // Measures the WebGPU ray query throughput of the working tree against a git ref.
 //
-//   node benchmark/webgpu/run.js [--ref=master] [--seconds=5] [--rounds=2] [--out=results.json] [--eye=x,y,z] [--inlineTriangles] [--spatialSplits]
+//   node benchmark/webgpu/run.js [--ref=master] [--seconds=5] [--rounds=2] [--out=results.json] [--model=scene.glb] [--eye=x,y,z] [--inlineTriangles] [--spatialSplits]
 //
 // "src/webgpu" of the ref is served beside the working tree, so both implementations trace the
 // same rays against the same scenes in one page. "--inlineTriangles" and "--spatialSplits" set those
-// options of BVHComputeData, which a ref without them ignores. Requires a hardware WebGPU adapter.
+// options of BVHComputeData, which a ref without them ignores. "--model" adds a glTF file as the
+// "model" scene and "--eye" places the camera, which looks at the center of the scene. Requires a
+// hardware WebGPU adapter.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
@@ -54,7 +56,7 @@ async function main() {
 	const server = await createServer( {
 		configFile: false,
 		root: process.cwd(),
-		server: { port: 0, hmr: false, watch: null },
+		server: { port: 0, hmr: false, watch: null, fs: { strict: false } },
 		plugins: [ refPlugin ],
 	} );
 
@@ -78,6 +80,7 @@ async function main() {
 			seconds: Number( args.seconds || 5 ),
 			rounds: Number( args.rounds || 2 ),
 			scenes: args.scenes?.split( ',' ),
+			model: args.model && '/@fs/' + resolve( args.model ),
 			eye: args.eye?.split( ',' ).map( Number ),
 			options: { inlineTriangles: 'inlineTriangles' in args, spatialSplits: 'spatialSplits' in args },
 		} );
