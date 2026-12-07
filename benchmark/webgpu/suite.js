@@ -285,12 +285,15 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 
 			}
 
+			// the spread is half of the range of the change between rounds, as an estimate of the noise
 			const mean = values => values.reduce( ( a, b ) => a + b ) / values.length;
+			const ratios = mrays.head.map( ( value, round ) => value / mrays.ref[ round ] );
 			summary.push( {
 				scene,
 				rays: rayKind,
 				ref: mean( mrays.ref ),
 				head: mean( mrays.head ),
+				spread: ( Math.max( ...ratios ) - Math.min( ...ratios ) ) / 2,
 			} );
 
 		}
