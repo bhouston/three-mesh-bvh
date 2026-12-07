@@ -6,10 +6,11 @@ import * as ref from '/@ref/src/webgpu/index.js';
 
 const IMPLEMENTATIONS = { ref, head };
 
-// rays traced per dispatch and dispatches per completion fence
+// rays traced per dispatch and dispatches per completion fence. The batch is large enough that
+// waiting on the fence is a negligible share of the time of the fastest queries.
 const RAY_COUNT = 512 * 512;
-const BATCH_SIZE = 4;
-const WARMUP_BATCHES = 4;
+const BATCH_SIZE = 16;
+const WARMUP_BATCHES = 1;
 
 function randomGenerator( seed = 12345 ) {
 
