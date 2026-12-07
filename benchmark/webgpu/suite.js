@@ -88,36 +88,66 @@ const SCENES = {
 
 };
 
-// "camera" rays are a coherent perspective grid from outside of the scene. "diffuse" rays are
-// incoherent, starting inside of the scene bounds in random directions. "shadow" rays are diffuse
-// rays with a finite length, traced as an any-hit query.
+// "camera" rays are a coherent perspective grid from the eye toward the center of the scene.
+// "diffuse" rays are incoherent, leaving the surfaces the camera rays hit in random directions
+// of the hemisphere of the normal. "shadow" rays are diffuse rays with a finite length, traced
+// as an any-hit query. "camera" is the rays and hits of the camera rays, for the other kinds.
 const RAYS = [ 'camera', 'diffuse', 'shadow' ];
-function makeRays( kind, box ) {
+function makeRays( kind, box, eye, camera ) {
 
 	const rand = randomGenerator();
 	const rays = new Float32Array( RAY_COUNT * 8 );
 	const center = box.getCenter( new Vector3() );
-	const size = box.getSize( new Vector3() );
+	const diagonal = box.getSize( new Vector3() ).length();
 	const origin = new Vector3();
 	const direction = new Vector3();
+	const normal = new Vector3();
 	const width = Math.sqrt( RAY_COUNT );
+
+	const forward = center.clone().sub( eye ).normalize();
+	const right = new Vector3().crossVectors( forward, new Vector3( 0, 1, 0 ) ).normalize();
+	const up = new Vector3().crossVectors( right, forward );
+
+	const hits = [];
+	for ( let i = 0; camera && i < RAY_COUNT; i ++ ) {
+
+		if ( camera.results[ 8 * i + 3 ] >= 0 ) hits.push( i );
+
+	}
+
+	if ( camera && hits.length === 0 ) throw new Error( 'No camera ray hit the scene.' );
+
 	for ( let i = 0; i < RAY_COUNT; i ++ ) {
 
 		if ( kind === 'camera' ) {
 
 			const u = ( ( i % width ) + 0.5 ) / width - 0.5;
 			const v = ( Math.floor( i / width ) + 0.5 ) / width - 0.5;
-			origin.copy( center ).z += size.length();
-			direction.set( u, v, - 1 ).normalize();
+			origin.copy( eye );
+			direction.copy( forward ).addScaledVector( right, u ).addScaledVector( up, v ).normalize();
 
 		} else {
 
-			origin.set( rand() - 0.5, rand() - 0.5, rand() - 0.5 ).multiply( size ).add( center );
-			direction.set( rand() - 0.5, rand() - 0.5, rand() - 0.5 ).normalize();
+			// start just off of the surface, on the side the camera ray arrived from
+			const offset = 8 * hits[ i % hits.length ];
+			direction.fromArray( camera.rays, offset + 4 );
+			origin.fromArray( camera.rays, offset ).addScaledVector( direction, camera.results[ offset + 3 ] );
+			normal.fromArray( camera.results, offset ).normalize();
+			if ( normal.dot( direction ) > 0 ) normal.negate();
+			origin.addScaledVector( normal, 1e-5 * diagonal );
+
+			do {
+
+				direction.set( rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1 );
+
+			} while ( direction.lengthSq() > 1 );
+
+			direction.normalize();
+			if ( direction.dot( normal ) < 0 ) direction.negate();
 
 		}
 
-		const maxDist = kind === 'shadow' ? size.length() * 0.25 : 0;
+		const maxDist = kind === 'shadow' ? diagonal * 0.25 : 0;
 		rays.set( [ origin.x, origin.y, origin.z, maxDist, direction.x, direction.y, direction.z, 0 ], i * 8 );
 
 	}
@@ -126,14 +156,14 @@ function makeRays( kind, box ) {
 
 }
 
-// one dispatch traces every ray and writes whether it hit, at what distance and a sum of the rest
-// of the hit, so all of it is computed and compared
+// one dispatch traces every ray and writes the normal, distance, barycoord and side of its hit,
+// with a distance of -1 for a miss, so all of it is computed and compared
 function makeKernel( lib, data, rays, anyHit ) {
 
 	const { wgslTagFn, wgslTagCode, rayStruct, rayIntersectionResultStruct } = lib;
 	const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
-	const outputAttribute = new StorageBufferAttribute( RAY_COUNT * 3, 1 );
-	const output = storage( outputAttribute, 'float' );
+	const outputAttribute = new StorageBufferAttribute( RAY_COUNT * 2, 4 );
+	const output = storage( outputAttribute, 'vec4' );
 	const shader = wgslTagFn/* wgsl */`
 		fn runRay( id: u32 ) -> void {
 
@@ -146,9 +176,8 @@ function makeKernel( lib, data, rays, anyHit ) {
 
 			var hit: ${ rayIntersectionResultStruct };
 			${ anyHit ? wgslTagCode`hit.didHit = ${ data.fns.raycastAnyHit }( ray );` : wgslTagCode`${ data.fns.raycastFirstHit }( ray, &hit );` }
-			${ output }[ id * 3u ] = f32( hit.didHit );
-			${ output }[ id * 3u + 1u ] = hit.dist;
-			${ output }[ id * 3u + 2u ] = dot( hit.normal, vec3f( 1.0, 2.0, 4.0 ) ) + 8.0 * hit.side + dot( hit.barycoord, vec3f( 16.0, 32.0, 64.0 ) );
+			${ output }[ id * 2u ] = vec4f( hit.normal, select( - 1.0, hit.dist, hit.didHit ) );
+			${ output }[ id * 2u + 1u ] = vec4f( hit.barycoord, hit.side );
 
 		}
 	`;
@@ -165,7 +194,7 @@ function geometryBytes( data ) {
 
 }
 
-window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), options = {} } = {} ) => {
+window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), eye, options = {} } = {} ) => {
 
 	const adapter = await navigator.gpu?.requestAdapter();
 	if ( ! adapter ) throw new Error( 'A hardware WebGPU adapter is required.' );
@@ -197,7 +226,12 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 		const root = SCENES[ scene ]();
 		root.updateMatrixWorld( true );
 
+		// by default the camera looks at the scene from outside of it
 		const box = new Box3().setFromObject( root );
+		const sceneEye = eye ? new Vector3( ...eye ) : box.getCenter( new Vector3() );
+		if ( ! eye ) sceneEye.z += box.getSize( new Vector3() ).length();
+
+		let camera = null;
 		const names = Object.keys( IMPLEMENTATIONS );
 		const datas = {};
 		const buildMs = {};
@@ -215,7 +249,7 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 		for ( const rayKind of RAYS ) {
 
 			// compile, then check that both implementations return the same results
-			const rays = makeRays( rayKind, box );
+			const rays = makeRays( rayKind, box, sceneEye, camera );
 			const kernels = {};
 			const results = {};
 			for ( const name of names ) {
@@ -226,22 +260,22 @@ window.run = async ( { seconds = 5, rounds = 2, scenes = Object.keys( SCENES ), 
 
 			}
 
+			if ( rayKind === 'camera' ) camera = { rays, results: results.ref };
+
 			let mismatches = 0;
 			let hits = 0;
 			for ( let i = 0; i < RAY_COUNT; i ++ ) {
 
-				const didHit = results.ref[ 3 * i ];
-				const dist = results.ref[ 3 * i + 1 ];
-				hits += didHit;
-				if (
-					didHit !== results.head[ 3 * i ] ||
-					Math.abs( dist - results.head[ 3 * i + 1 ] ) > 1e-4 * Math.max( 1, dist ) ||
-					Math.abs( results.ref[ 3 * i + 2 ] - results.head[ 3 * i + 2 ] ) > 1e-2
-				) {
+				const dist = results.ref[ 8 * i + 3 ];
+				let same = Math.abs( dist - results.head[ 8 * i + 3 ] ) <= 1e-4 * Math.max( 1, dist );
+				for ( let j = 0; j < 8; j ++ ) {
 
-					mismatches ++;
+					same = same && ( j === 3 || Math.abs( results.ref[ 8 * i + j ] - results.head[ 8 * i + j ] ) <= 1e-3 );
 
 				}
+
+				if ( dist >= 0 ) hits ++;
+				if ( ! same ) mismatches ++;
 
 			}
 
