@@ -1,6 +1,6 @@
 // Measures the WebGPU ray query throughput of the working tree.
 //
-//   node benchmark/webgpu/run.js [--seconds=5] [--rounds=2] [--scenes=knot,debris,instances] [--out=results.json] [--model=scene.glb] [--eye=x,y,z] [--inlineTriangles] [--spatialSplits]
+//   npm run benchmark-webgpu -- [--seconds=5] [--rounds=2] [--scenes=knot,debris,instances] [--out=results.json] [--model=scene.glb] [--eye=x,y,z] [--inlineTriangles] [--spatialSplits]
 //
 // To compare two branches, run it on each, for example by merging this branch into the other.
 // "--inlineTriangles" and "--spatialSplits" set those options of BVHComputeData, which a library
