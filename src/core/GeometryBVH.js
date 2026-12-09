@@ -65,6 +65,9 @@ export function generateIndirectBuffer( ranges, useSharedArrayBuffer ) {
  * be met if the tree is truncated.
  * @param {number} [options.targetLeafSize=10] - The target number of primitives per leaf node. Note that this is
  * a soft limit and generation strategies like SAH will terminate early if the heuristic determines.
+ * @param {number} [options.primitiveIntersectCost=1.25] - The cost of testing a primitive relative to that of testing the
+ * bounds of a node, which the `SAH` strategy weighs a split against. A lower cost ends leaves sooner, for fewer nodes
+ * and more primitives per leaf.
  * @param {boolean} [options.setBoundingBox=true] - Set `geometry.boundingBox` if not already present.
  * @param {boolean} [options.useSharedArrayBuffer=false] - Use `SharedArrayBuffer` for BVH root buffers.
  * @param {boolean} [options.indirect=false] - Build using an indirect buffer, leaving the original index unmodified.

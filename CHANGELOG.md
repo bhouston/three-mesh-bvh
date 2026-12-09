@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## Unreleased
 ### Added
+- BVH: "primitiveIntersectCost" option for the cost of a primitive test that the SAH strategy weighs a split against.
 - MeshBVH: "spatialSplits" option to also split nodes spatially, referencing a triangle from every leaf that a part of it lies in, for a tree that takes fewer triangle tests to query at the cost of a slower build and a longer indirect buffer.
 - BVHComputeData: "spatialSplits" option to build the automatically generated BVHs with spatial splits, for faster ray queries where large or thin triangles overlap.
 - BVHComputeData: "inlineTriangles" option to store every triangle with its positions beside its indices, in the order of the BVH, for faster ray queries at 36 more bytes per triangle.
@@ -15,7 +16,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - MeshBVH: "raycast" returns one hit for a triangle that an indirect BVH references more than once.
 - BVHComputeData: Ray queries reject a triangle with one test rather than a branch per case, for faster ray queries.
 - BVHComputeData: The BVH is packed into four wide, 64 byte nodes that store their leaves and the bounds of their children quantized to 8 bits, for faster ray queries and a fifth of the node memory.
-- BVHComputeData: Automatically generated BVHs end a leaf where the surface area heuristic says to rather than at 10 triangles, for faster ray queries at the cost of more nodes.
+- BVHComputeData: Automatically generated BVHs end a leaf where the surface area heuristic says to rather than at 10 triangles, for faster ray queries at the cost of more nodes, with a triangle test costed the same as a node.
 - BVHComputeData: "getShapecastFn" takes "boundsDistanceFn" or "nodeDistanceFn" to traverse the nearest bounds first in place of "boundsOrderFn", which is removed.
 
 ### Fixed

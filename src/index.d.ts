@@ -37,6 +37,7 @@ export interface BVHOptions {
 	strategy?: SplitStrategy | SplitStrategyCallback;
 	maxDepth?: number;
 	targetLeafSize?: number;
+	primitiveIntersectCost?: number;
 	setBoundingBox?: boolean;
 	useSharedArrayBuffer?: boolean;
 	indirect?: boolean;
