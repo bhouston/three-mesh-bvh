@@ -12,6 +12,7 @@ import {
 	acceleratedRaycast,
 	validateBounds,
 	CENTER,
+	SAH,
 } from 'three-mesh-bvh';
 import { getMaxDepth } from './utils.js';
 
@@ -23,6 +24,23 @@ describe( 'Options', () => {
 
 		geometry = new TorusGeometry( 5, 5, 400, 100 );
 		mesh = new Mesh( geometry, new MeshBasicMaterial() );
+
+	} );
+
+	describe( 'internal SAH primitive cost', () => {
+
+		it( 'preserves the default cost and allows an internal override', () => {
+
+			const options = { strategy: SAH, targetLeafSize: 1 };
+			const defaultTree = new MeshBVH( geometry.clone(), options );
+			const explicitTree = new MeshBVH( geometry.clone(), { ...options, _primitiveIntersectCost: 1.25 } );
+			const reducedTree = new MeshBVH( geometry.clone(), { ...options, _primitiveIntersectCost: 1 } );
+			const count = tree => getBVHExtremes( tree )[ 0 ].nodeCount;
+			expect( count( defaultTree ) ).toBe( count( explicitTree ) );
+			expect( count( reducedTree ) ).toBeLessThan( count( defaultTree ) );
+			expect( validateBounds( reducedTree ) ).toBe( true );
+
+		} );
 
 	} );
 
