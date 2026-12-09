@@ -89,8 +89,12 @@ const SCENES = {
 // "camera" rays are a coherent perspective grid from the eye toward the center of the scene.
 // "diffuse" rays are incoherent, leaving the surfaces the camera rays hit in random directions
 // of the hemisphere of the normal. "shadow" rays are diffuse rays with a finite length, traced
-// as an any-hit query. "camera" is the rays and hits of the camera rays, for the other kinds.
-const RAYS = [ 'camera', 'diffuse', 'shadow' ];
+// as an any-hit query. The closest point queries are "near" points just off of the surfaces the
+// camera rays hit, as for collisions, a coherent "grid" over the scene bounds, as for SDF
+// generation, and incoherent "random" points in the scene bounds. "camera" is the rays and hits
+// of the camera rays, for the other kinds.
+const QUERIES = [ 'camera', 'diffuse', 'shadow', 'near', 'grid', 'random' ];
+const POINT_QUERIES = [ 'near', 'grid', 'random' ];
 function makeRays( kind, box, eye, camera ) {
 
 	const rand = randomGenerator();
@@ -101,6 +105,8 @@ function makeRays( kind, box, eye, camera ) {
 	const direction = new Vector3();
 	const normal = new Vector3();
 	const width = Math.sqrt( RAY_COUNT );
+	const gridWidth = Math.round( Math.cbrt( RAY_COUNT ) );
+	const size = box.getSize( new Vector3() );
 
 	const forward = center.clone().sub( eye ).normalize();
 	const right = new Vector3().crossVectors( forward, new Vector3( 0, 1, 0 ) ).normalize();
@@ -124,6 +130,17 @@ function makeRays( kind, box, eye, camera ) {
 			origin.copy( eye );
 			direction.copy( forward ).addScaledVector( right, u ).addScaledVector( up, v ).normalize();
 
+		} else if ( kind === 'grid' ) {
+
+			const x = i % gridWidth;
+			const y = Math.floor( i / gridWidth ) % gridWidth;
+			const z = Math.floor( i / gridWidth ** 2 );
+			origin.set( x + 0.5, y + 0.5, z + 0.5 ).divideScalar( gridWidth ).multiply( size ).add( box.min );
+
+		} else if ( kind === 'random' ) {
+
+			origin.set( rand(), rand(), rand() ).multiply( size ).add( box.min );
+
 		} else {
 
 			// start just off of the surface, on the side the camera ray arrived from
@@ -132,7 +149,7 @@ function makeRays( kind, box, eye, camera ) {
 			origin.fromArray( camera.rays, offset ).addScaledVector( direction, camera.results[ offset + 3 ] );
 			normal.fromArray( camera.results, offset ).normalize();
 			if ( normal.dot( direction ) > 0 ) normal.negate();
-			origin.addScaledVector( normal, 1e-5 * diagonal );
+			origin.addScaledVector( normal, ( kind === 'near' ? 1e-2 : 1e-5 ) * diagonal );
 
 			do {
 
@@ -154,11 +171,11 @@ function makeRays( kind, box, eye, camera ) {
 
 }
 
-// one dispatch traces every ray and writes the normal, distance, barycoord and side of its hit,
-// with a distance of -1 for a miss, so all of it is computed
-function makeKernel( data, rays, anyHit ) {
+// one dispatch runs every query and writes the normal, distance, barycoord and side of its
+// result, with a distance of -1 for a miss, so all of it is computed
+function makeKernel( data, rays, kind ) {
 
-	const { wgslTagFn, wgslTagCode, rayStruct, rayIntersectionResultStruct } = lib;
+	const { wgslTagFn, wgslTagCode, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct } = lib;
 	const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
 	const outputAttribute = new StorageBufferAttribute( RAY_COUNT * 2, 4 );
 	const output = storage( outputAttribute, 'vec4' );
@@ -172,10 +189,17 @@ function makeKernel( data, rays, anyHit ) {
 			ray.direction = b.xyz;
 			ray.maxDist = a.w;
 
-			var hit: ${ rayIntersectionResultStruct };
-			${ anyHit ? wgslTagCode`hit.didHit = ${ data.fns.raycastAnyHit }( ray );` : wgslTagCode`${ data.fns.raycastFirstHit }( ray, &hit );` }
-			${ output }[ id * 2u ] = vec4f( hit.normal, select( - 1.0, hit.dist, hit.didHit ) );
-			${ output }[ id * 2u + 1u ] = vec4f( hit.barycoord, hit.side );
+			${ POINT_QUERIES.includes( kind ) ? wgslTagCode`
+				var point: ${ pointQueryResultStruct };
+				let found = ${ data.fns.closestPointToPoint }( ray.origin, &point );
+				${ output }[ id * 2u ] = vec4f( point.faceNormal, select( - 1.0, sqrt( point.distanceSq ), found ) );
+				${ output }[ id * 2u + 1u ] = vec4f( point.barycoord, point.side );
+			` : wgslTagCode`
+				var hit: ${ rayIntersectionResultStruct };
+				${ kind === 'shadow' ? wgslTagCode`hit.didHit = ${ data.fns.raycastAnyHit }( ray );` : wgslTagCode`${ data.fns.raycastFirstHit }( ray, &hit );` }
+				${ output }[ id * 2u ] = vec4f( hit.normal, select( - 1.0, hit.dist, hit.didHit ) );
+				${ output }[ id * 2u + 1u ] = vec4f( hit.barycoord, hit.side );
+			` }
 
 		}
 	`;
@@ -237,14 +261,14 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 		await data.update();
 		const buildMs = performance.now() - start;
 
-		for ( const rayKind of RAYS ) {
+		for ( const query of QUERIES ) {
 
 			// compile, and read back the results to count the hits and feed the camera hits to the other kinds
-			const rays = makeRays( rayKind, box, sceneEye, camera );
-			const { kernel, outputAttribute } = makeKernel( data, rays, rayKind === 'shadow' );
+			const rays = makeRays( query, box, sceneEye, camera );
+			const { kernel, outputAttribute } = makeKernel( data, rays, query );
 			await renderer.computeAsync( kernel );
 			const results = new Float32Array( await renderer.getArrayBufferAsync( outputAttribute ) );
-			if ( rayKind === 'camera' ) camera = { rays, results };
+			if ( query === 'camera' ) camera = { rays, results };
 
 			let hits = 0;
 			for ( let i = 0; i < RAY_COUNT; i ++ ) {
@@ -253,10 +277,10 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 
 			}
 
-			console.log( `${ scene } ${ rayKind }: ${ hits } / ${ RAY_COUNT } rays hit` );
+			console.log( `${ scene } ${ query }: ${ hits } / ${ RAY_COUNT } queries hit` );
 
 			// Run for a fixed time per round and count the dispatches the GPU has completed.
-			const mrays = [];
+			const mqueries = [];
 			for ( let round = 0; round < rounds; round ++ ) {
 
 				for ( let i = 0; i < WARMUP_BATCHES * BATCH_SIZE; i ++ ) renderer.compute( kernel );
@@ -274,21 +298,21 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 
 				} while ( end - start < seconds * 1000 );
 
-				const trial = { scene, rays: rayKind, round, completed, seconds: ( end - start ) / 1000 };
-				trial.mrays = completed * RAY_COUNT / trial.seconds / 1e6;
-				mrays.push( trial.mrays );
+				const trial = { scene, query, round, completed, seconds: ( end - start ) / 1000 };
+				trial.mqueries = completed * RAY_COUNT / trial.seconds / 1e6;
+				mqueries.push( trial.mqueries );
 				trials.push( trial );
 				console.log( JSON.stringify( trial ) );
 
 			}
 
 			// the spread is half of the range between rounds relative to the mean, as an estimate of the noise
-			const mean = mrays.reduce( ( a, b ) => a + b ) / mrays.length;
+			const mean = mqueries.reduce( ( a, b ) => a + b ) / mqueries.length;
 			summary.push( {
 				scene,
-				rays: rayKind,
-				mrays: mean,
-				spread: ( Math.max( ...mrays ) - Math.min( ...mrays ) ) / 2 / mean,
+				query,
+				mqueries: mean,
+				spread: ( Math.max( ...mqueries ) - Math.min( ...mqueries ) ) / 2 / mean,
 			} );
 
 		}

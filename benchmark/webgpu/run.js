@@ -1,4 +1,4 @@
-// Measures the WebGPU ray query throughput of the working tree.
+// Measures the WebGPU ray and closest point query throughput of the working tree.
 //
 //   npm run benchmark-webgpu -- [--seconds=5] [--rounds=2] [--scenes=knot,debris,instances] [--out=results.json] [--model=scene.glb] [--eye=x,y,z] [--inlineTriangles] [--spatialSplits]
 //
@@ -50,11 +50,11 @@ async function main() {
 		result.head = execFileSync( GIT, [ 'rev-parse', 'HEAD' ], { encoding: 'utf8' } ).trim();
 		result.browser = await browser.version();
 
-		console.log( '\n| Scene | Rays | Mrays/s | Spread |' );
+		console.log( '\n| Scene | Query | Mqueries/s | Spread |' );
 		console.log( '| --- | --- | ---: | ---: |' );
 		result.summary.forEach( r => {
 
-			console.log( `| ${ r.scene } | ${ r.rays } | ${ r.mrays.toFixed( 2 ) } | ±${ ( 100 * r.spread ).toFixed( 1 ) }% |` );
+			console.log( `| ${ r.scene } | ${ r.query } | ${ r.mqueries.toFixed( 2 ) } | ±${ ( 100 * r.spread ).toFixed( 1 ) }% |` );
 
 		} );
 
