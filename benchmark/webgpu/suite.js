@@ -200,19 +200,13 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 	scenes = scenes || Object.keys( SCENES );
 
 	const adapter = await navigator.gpu?.requestAdapter();
-	if ( ! adapter ) throw new Error( 'A hardware WebGPU adapter is required.' );
+	if ( ! adapter ) throw new Error( 'WebGPU is not available.' );
 
 	const { vendor, architecture, device: deviceName, description } = adapter.info;
 	const adapterInfo = { vendor, architecture, device: deviceName, description };
-	if ( adapter.info.isFallbackAdapter || /swiftshader|llvmpipe|lavapipe|software/i.test( JSON.stringify( adapterInfo ) ) ) {
-
-		throw new Error( 'Software WebGPU adapters are not supported.' );
-
-	}
-
 	console.log( 'Adapter: ' + JSON.stringify( adapterInfo ) );
 
-	// use the verified adapter's device so the renderer cannot select a fallback adapter
+	// use the logged adapter's device so the results are of that adapter
 	const device = await adapter.requestDevice();
 	const renderer = new WebGPURenderer( { device } );
 	await renderer.init();

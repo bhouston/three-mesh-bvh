@@ -5,7 +5,7 @@
 // To compare two branches, run it on each, for example by merging this branch into the other.
 // "--inlineTriangles" and "--spatialSplits" set those options of BVHComputeData, which a library
 // without them ignores. "--model" adds a glTF file as the "model" scene and "--eye" places the
-// camera, which looks at the center of the scene. Requires a hardware WebGPU adapter.
+// camera, which looks at the center of the scene.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
