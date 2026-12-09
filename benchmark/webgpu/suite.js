@@ -2,10 +2,7 @@ import { Box3, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, M
 import { WebGPURenderer, StorageBufferAttribute } from 'three/webgpu';
 import { storage, instanceIndex } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import * as head from '/src/webgpu/index.js';
-import * as ref from '/@ref/src/webgpu/index.js';
-
-const IMPLEMENTATIONS = { ref, head };
+import * as lib from '/src/webgpu/index.js';
 
 // rays traced per dispatch and dispatches per completion fence. The batch is large enough that
 // waiting on the fence is a negligible share of the time of the fastest queries.
@@ -158,8 +155,8 @@ function makeRays( kind, box, eye, camera ) {
 }
 
 // one dispatch traces every ray and writes the normal, distance, barycoord and side of its hit,
-// with a distance of -1 for a miss, so all of it is computed and compared
-function makeKernel( lib, data, rays, anyHit ) {
+// with a distance of -1 for a miss, so all of it is computed
+function makeKernel( data, rays, anyHit ) {
 
 	const { wgslTagFn, wgslTagCode, rayStruct, rayIntersectionResultStruct } = lib;
 	const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
@@ -238,117 +235,78 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 		if ( ! eye ) sceneEye.z += box.getSize( new Vector3() ).length();
 
 		let camera = null;
-		const names = Object.keys( IMPLEMENTATIONS );
-		const datas = {};
-		const buildMs = {};
-		for ( const name of names ) {
 
-			// ponytail: one build each and the first also warms up the shared core library, so
-			// this only shows large differences. Repeat the builds if small ones matter.
-			const start = performance.now();
-			datas[ name ] = new IMPLEMENTATIONS[ name ].BVHComputeData( root, options );
-			await datas[ name ].update();
-			buildMs[ name ] = performance.now() - start;
-
-		}
+		// ponytail: one build, which also warms up the core library, so this only shows large
+		// differences. Repeat the build if small ones matter.
+		const start = performance.now();
+		const data = new lib.BVHComputeData( root, options );
+		await data.update();
+		const buildMs = performance.now() - start;
 
 		for ( const rayKind of RAYS ) {
 
-			// compile, then check that both implementations return the same results
+			// compile, and read back the results to count the hits and feed the camera hits to the other kinds
 			const rays = makeRays( rayKind, box, sceneEye, camera );
-			const kernels = {};
-			const results = {};
-			for ( const name of names ) {
+			const { kernel, outputAttribute } = makeKernel( data, rays, rayKind === 'shadow' );
+			await renderer.computeAsync( kernel );
+			const results = new Float32Array( await renderer.getArrayBufferAsync( outputAttribute ) );
+			if ( rayKind === 'camera' ) camera = { rays, results };
 
-				kernels[ name ] = makeKernel( IMPLEMENTATIONS[ name ], datas[ name ], rays, rayKind === 'shadow' );
-				await renderer.computeAsync( kernels[ name ].kernel );
-				results[ name ] = new Float32Array( await renderer.getArrayBufferAsync( kernels[ name ].outputAttribute ) );
-
-			}
-
-			if ( rayKind === 'camera' ) camera = { rays, results: results.ref };
-
-			let mismatches = 0;
 			let hits = 0;
 			for ( let i = 0; i < RAY_COUNT; i ++ ) {
 
-				const dist = results.ref[ 8 * i + 3 ];
-				let same = Math.abs( dist - results.head[ 8 * i + 3 ] ) <= 1e-4 * Math.max( 1, dist );
-				for ( let j = 0; j < 8; j ++ ) {
-
-					same = same && ( j === 3 || Math.abs( results.ref[ 8 * i + j ] - results.head[ 8 * i + j ] ) <= 1e-3 );
-
-				}
-
-				if ( dist >= 0 ) hits ++;
-				if ( ! same ) mismatches ++;
+				if ( results[ 8 * i + 3 ] >= 0 ) hits ++;
 
 			}
 
-			console.log( `${ scene } ${ rayKind }: ${ hits } / ${ RAY_COUNT } rays hit, ${ mismatches } mismatches` );
-			if ( mismatches ) {
+			console.log( `${ scene } ${ rayKind }: ${ hits } / ${ RAY_COUNT } rays hit` );
 
-				failures.push( { scene, rays: rayKind, mismatches } );
-
-			}
-
-			// Run each implementation in turn for a fixed time and count the dispatches the GPU has
-			// completed. The order alternates per round to cancel out thermal drift.
-			const mrays = Object.fromEntries( names.map( name => [ name, []] ) );
+			// Run for a fixed time per round and count the dispatches the GPU has completed.
+			const mrays = [];
 			for ( let round = 0; round < rounds; round ++ ) {
 
-				for ( const name of round % 2 ? names.slice().reverse() : names ) {
+				for ( let i = 0; i < WARMUP_BATCHES * BATCH_SIZE; i ++ ) renderer.compute( kernel );
+				await queue.onSubmittedWorkDone();
 
-					const { kernel } = kernels[ name ];
-					for ( let i = 0; i < WARMUP_BATCHES * BATCH_SIZE; i ++ ) renderer.compute( kernel );
+				const start = performance.now();
+				let end = start;
+				let completed = 0;
+				do {
+
+					for ( let i = 0; i < BATCH_SIZE; i ++ ) renderer.compute( kernel );
 					await queue.onSubmittedWorkDone();
+					completed += BATCH_SIZE;
+					end = performance.now();
 
-					const start = performance.now();
-					let end = start;
-					let completed = 0;
-					do {
+				} while ( end - start < seconds * 1000 );
 
-						for ( let i = 0; i < BATCH_SIZE; i ++ ) renderer.compute( kernel );
-						await queue.onSubmittedWorkDone();
-						completed += BATCH_SIZE;
-						end = performance.now();
-
-					} while ( end - start < seconds * 1000 );
-
-					const trial = { scene, rays: rayKind, implementation: name, round, completed, seconds: ( end - start ) / 1000 };
-					trial.mrays = completed * RAY_COUNT / trial.seconds / 1e6;
-					mrays[ name ].push( trial.mrays );
-					trials.push( trial );
-					console.log( JSON.stringify( trial ) );
-
-				}
+				const trial = { scene, rays: rayKind, round, completed, seconds: ( end - start ) / 1000 };
+				trial.mrays = completed * RAY_COUNT / trial.seconds / 1e6;
+				mrays.push( trial.mrays );
+				trials.push( trial );
+				console.log( JSON.stringify( trial ) );
 
 			}
 
-			// the spread is half of the range of the change between rounds, as an estimate of the noise
-			const mean = values => values.reduce( ( a, b ) => a + b ) / values.length;
-			const ratios = mrays.head.map( ( value, round ) => value / mrays.ref[ round ] );
+			// the spread is half of the range between rounds relative to the mean, as an estimate of the noise
+			const mean = mrays.reduce( ( a, b ) => a + b ) / mrays.length;
 			summary.push( {
 				scene,
 				rays: rayKind,
-				ref: mean( mrays.ref ),
-				head: mean( mrays.head ),
-				spread: ( Math.max( ...ratios ) - Math.min( ...ratios ) ) / 2,
+				mrays: mean,
+				spread: ( Math.max( ...mrays ) - Math.min( ...mrays ) ) / 2 / mean,
 			} );
 
 		}
 
 		sceneSummary.push( {
 			scene,
-			refBuildMs: buildMs.ref,
-			headBuildMs: buildMs.head,
-			refNodeBytes: datas.ref.storage.nodes.proxyNode.value.array.byteLength,
-			headNodeBytes: datas.head.storage.nodes.proxyNode.value.array.byteLength,
-			refGeometryBytes: geometryBytes( datas.ref ),
-			headGeometryBytes: geometryBytes( datas.head ),
+			buildMs,
+			nodeBytes: data.storage.nodes.proxyNode.value.array.byteLength,
+			geometryBytes: geometryBytes( data ),
 		} );
 
-		names.forEach( name => datas[ name ].dispose() );
+		data.dispose();
 
 	}
 
