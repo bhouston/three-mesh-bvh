@@ -395,6 +395,7 @@ export class BVHComputeData {
 					index: bvhInfo.length,
 					bvh: primBvh,
 					range: range,
+					indexCount: primBvh.indirect ? 3 * primBvh._indirectBuffer.length : range.count,
 
 					// where the geometry's index and attributes start in the geometry buffer, in 32-bit words
 					indexOffset: 0,
@@ -404,7 +405,7 @@ export class BVHComputeData {
 
 				// the whole geometry is packed once per bvh; only referenced subtrees ( below ) contribute
 				// to the node buffer
-				indexBufferLength += data.range.count;
+				indexBufferLength += data.indexCount;
 				attributesBufferLength += data.range.vertexCount;
 				bvhInfo.push( data );
 
@@ -471,16 +472,16 @@ export class BVHComputeData {
 		let geometryWriteOffset = 0;
 		bvhInfo.forEach( info => {
 
-			const { bvh, range } = info;
+			const { bvh, range, indexCount } = info;
 			const attributesLength = range.vertexCount * attributeLayout.stride;
 			info.indexOffset = geometryWriteOffset;
-			info.attributesOffset = geometryWriteOffset + range.count;
+			info.attributesOffset = geometryWriteOffset + indexCount;
 
 			const attributesBuffer = new Float32Array( geometryBuffer.buffer, info.attributesOffset * 4, attributesLength );
 			appendIndexData( bvh, range, 0, info.indexOffset, geometryBuffer );
 			appendGeometryData( bvh, range, 0, attributesBuffer, attributeLayout, this );
 
-			geometryWriteOffset += range.count + attributesLength;
+			geometryWriteOffset += indexCount + attributesLength;
 
 		} );
 

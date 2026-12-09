@@ -68,6 +68,13 @@ export function generateIndirectBuffer( ranges, useSharedArrayBuffer ) {
  * @param {boolean} [options.setBoundingBox=true] - Set `geometry.boundingBox` if not already present.
  * @param {boolean} [options.useSharedArrayBuffer=false] - Use `SharedArrayBuffer` for BVH root buffers.
  * @param {boolean} [options.indirect=false] - Build using an indirect buffer, leaving the original index unmodified.
+ * @param {boolean} [options.spatialSplits=false] - Also split nodes spatially, as in "Spatial Splits in Bounding Volume
+ * Hierarchies" by Stich et al, for a tree that takes fewer triangle tests to query where large or thin triangles
+ * overlap. A triangle that straddles such a split is referenced by a leaf on each side of it, so the BVH is built
+ * `indirect`, its indirect buffer is longer than the triangle count, and the queries that visit every triangle, such
+ * as `shapecast`, can visit one more than once. The build is slower, and `refit` loses the benefit as it
+ * fits every leaf to the whole of its triangles. Only supported by `MeshBVH`; `SkinnedMeshBVH` and
+ * `ParallelMeshBVHWorker` do not support it.
  * @param {boolean} [options.verbose=true] - Log build progress to the console.
  * @param {Function|null} [options.onProgress=null] - Called with a progress value in [0, 1] during build.
  * @param {Object|null} [options.range=null] - Restrict the BVH to a specific geometry group range.
@@ -124,6 +131,13 @@ export class GeometryBVH extends BVH {
 
 		}
 
+		// a spatial split references a primitive from more than one leaf, which the indirect buffer allows
+		if ( options.spatialSplits ) {
+
+			options = { ...options, indirect: true };
+
+		}
+
 		super();
 
 		// retain references to the geometry so we can use them it without having to
@@ -139,6 +153,10 @@ export class GeometryBVH extends BVH {
 		this.primitiveBuffer = null;
 		this.primitiveBufferStride = null;
 		this._indirectBuffer = null;
+
+		// whether the indirect buffer references a primitive more than once, which only a build with
+		// spatial splits does
+		this._repeatedPrimitives = false;
 
 		options = {
 			...DEFAULT_OPTIONS,

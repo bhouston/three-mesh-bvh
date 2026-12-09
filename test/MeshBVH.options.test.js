@@ -5,13 +5,18 @@ import {
 	TorusGeometry,
 	BufferGeometry,
 	BufferAttribute,
+	DoubleSide,
+	Ray,
+	Vector3,
 } from 'three';
 import {
 	MeshBVH,
+	SkinnedMeshBVH,
 	getBVHExtremes,
 	acceleratedRaycast,
 	validateBounds,
 	CENTER,
+	SAH,
 } from 'three-mesh-bvh';
 import { getMaxDepth } from './utils.js';
 
@@ -423,6 +428,146 @@ describe( 'Options', () => {
 			expect( deserialized._indirectBuffer ).toBeTruthy();
 			expect( deserialized._indirectBuffer ).toHaveLength( bvh._indirectBuffer.length );
 			expect( deserialized._indirectBuffer ).toEqual( bvh._indirectBuffer );
+
+		} );
+
+	} );
+
+	describe( 'spatialSplits', () => {
+
+		it( 'rejects spatial splits for skinned meshes', () => {
+
+			expect( () => new SkinnedMeshBVH( mesh, { spatialSplits: true } ) ).toThrow( /only supported by MeshBVH/ );
+
+		} );
+
+
+		// long, thin triangles that cross the bounds of each other
+		function createSlivers() {
+
+			let seed = 1;
+			const rand = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296;
+			const positions = new Float32Array( 2000 * 9 );
+			for ( let i = 0; i < positions.length; i += 9 ) {
+
+				for ( let j = 0; j < 9; j ++ ) {
+
+					positions[ i + j ] = j < 3 ? rand() : j < 6 ? rand() : positions[ i + j - 3 ] + 0.01 * rand();
+
+				}
+
+			}
+
+			const slivers = new BufferGeometry();
+			slivers.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
+			return slivers;
+
+		}
+
+		it( 'should reference a triangle from every leaf that a part of it lies in.', () => {
+
+			const slivers = createSlivers();
+			const bvh = new MeshBVH( slivers, { strategy: SAH, targetLeafSize: 1, spatialSplits: true } );
+			expect( bvh.indirect ).toBe( true );
+			expect( slivers.index ).toBe( null );
+			expect( bvh._indirectBuffer.length ).toBeGreaterThan( 2000 );
+			expect( new Set( bvh._indirectBuffer ).size ).toBe( 2000 );
+
+			// the leaves reference the whole of the indirect buffer between them
+			const offsets = [];
+			let references = 0;
+			bvh.traverse( ( depth, isLeaf, bounds, offset, count ) => {
+
+				if ( isLeaf ) {
+
+					offsets.push( offset - references );
+					references += count;
+
+				}
+
+			} );
+			expect( offsets.every( offset => offset === 0 ) ).toBe( true );
+			expect( references ).toBe( bvh._indirectBuffer.length );
+
+		} );
+
+		it( 'should return the same query results as a bvh without them.', () => {
+
+			const reference = new MeshBVH( createSlivers(), { strategy: SAH } );
+			const bvh = new MeshBVH( createSlivers(), { strategy: SAH, targetLeafSize: 1, spatialSplits: true } );
+
+			let seed = 2;
+			const rand = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296;
+			const ray = new Ray();
+			let hits = 0;
+			for ( let i = 0; i < 2000; i ++ ) {
+
+				ray.origin.set( rand(), rand(), rand() );
+				ray.direction.set( rand() - 0.5, rand() - 0.5, rand() - 0.5 ).normalize();
+
+				const first = bvh.raycastFirst( ray, DoubleSide );
+				const referenceFirst = reference.raycastFirst( ray, DoubleSide );
+				expect( first ? first.distance : null ).toBe( referenceFirst ? referenceFirst.distance : null );
+
+				// every triangle is hit once, however many leaves reference it
+				const distances = bvh.raycast( ray, DoubleSide ).map( hit => hit.distance ).sort();
+				expect( distances ).toEqual( reference.raycast( ray, DoubleSide ).map( hit => hit.distance ).sort() );
+				hits += distances.length;
+
+				const point = bvh.closestPointToPoint( ray.origin );
+				expect( point.distance ).toBeCloseTo( reference.closestPointToPoint( ray.origin ).distance, 10 );
+
+			}
+
+			expect( hits ).toBeGreaterThan( 2000 );
+
+		} );
+
+		it( 'should serialize and deserialize with every reference.', () => {
+
+			const slivers = createSlivers();
+			const bvh = new MeshBVH( slivers, { strategy: SAH, targetLeafSize: 1, spatialSplits: true } );
+			const deserialized = MeshBVH.deserialize( MeshBVH.serialize( bvh ), slivers, { setIndex: false } );
+			expect( deserialized._indirectBuffer ).toEqual( bvh._indirectBuffer );
+
+			const ray = new Ray( new Vector3( 0.5, 0.5, - 1 ), new Vector3( 0, 0, 1 ) );
+			expect( deserialized.raycast( ray, DoubleSide ) ).toEqual( bvh.raycast( ray, DoubleSide ) );
+
+		} );
+
+		it( 'should return one hit per triangle, also once deserialized, and leave the hits of other indirect bvhs as they are.', () => {
+
+			const slivers = createSlivers();
+			const bvh = new MeshBVH( slivers, { strategy: SAH, targetLeafSize: 1, spatialSplits: true } );
+			const deserialized = MeshBVH.deserialize( MeshBVH.serialize( bvh ), slivers, { setIndex: false } );
+			const indirect = new MeshBVH( createSlivers(), { strategy: SAH, indirect: true } );
+			expect( bvh._repeatedPrimitives ).toBe( true );
+			expect( deserialized._repeatedPrimitives ).toBe( true );
+			expect( indirect._repeatedPrimitives ).toBe( false );
+			expect( MeshBVH.deserialize( MeshBVH.serialize( indirect ), indirect.geometry, { setIndex: false } )._repeatedPrimitives ).toBe( false );
+
+			let seed = 3;
+			const rand = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296;
+			const ray = new Ray();
+			let hits = 0;
+			for ( let i = 0; i < 200; i ++ ) {
+
+				ray.origin.set( rand(), rand(), rand() );
+				ray.direction.set( rand() - 0.5, rand() - 0.5, rand() - 0.5 ).normalize();
+
+				const faces = indirect.raycast( ray, DoubleSide ).map( hit => hit.faceIndex ).sort( ( a, b ) => a - b );
+				expect( new Set( faces ).size ).toBe( faces.length );
+				for ( const candidate of [ bvh, deserialized ] ) {
+
+					expect( candidate.raycast( ray, DoubleSide ).map( hit => hit.faceIndex ).sort( ( a, b ) => a - b ) ).toEqual( faces );
+
+				}
+
+				hits += faces.length;
+
+			}
+
+			expect( hits ).toBeGreaterThan( 200 );
 
 		} );
 

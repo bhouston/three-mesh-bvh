@@ -69,6 +69,12 @@ class _ParallelMeshBVHWorker extends WorkerBase {
 
 	runTask( worker, geometry, options = {} ) {
 
+		if ( options.spatialSplits ) {
+
+			throw new Error( 'ParallelMeshBVHWorker: spatialSplits is not supported.' );
+
+		}
+
 		options = {
 			...DEFAULT_OPTIONS,
 			...options,
