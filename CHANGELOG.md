@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Added
 - BVHComputeData: "inlineTriangles" option to store every triangle with its positions beside its indices, in the order of the BVH, for faster ray queries at 36 more bytes per triangle.
 - BVHComputeData: "fns.getTriangle" function to read the positions of a triangle for a ray test.
+- BVHComputeData: "getShapecastFn" takes a "distanceLimit" node, which "closestPointToPoint" passes, to skip the children left on the traversal stack once the limit passes them, for faster closest point queries.
 
 ### Changed
 - BVHComputeData: Ray queries reject a triangle with one test rather than a branch per case, for faster ray queries.

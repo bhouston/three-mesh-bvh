@@ -80,6 +80,9 @@ const getChild = wgslTagFn/* wgsl */`
  * @param {Function|null} [options.nodeDistanceFn] - function node returning the `boundsDistanceFn` distances to the bounds of the four
  * children of a `BVHNode` as a `vec4f`, negative for an unused child. Replaces `boundsDistanceFn` where the tests can be vectorized
  * or made against the quantized bounds.
+ * @param {Node|null} [options.distanceLimit] - float node, such as a module variable the range function lowers, holding the distance
+ * at or beyond which `boundsDistanceFn` or `nodeDistanceFn` reject bounds, in their units. With it the children left on the stack
+ * are skipped once the limit passes them.
  * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
  * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
  * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
@@ -174,6 +177,23 @@ export function getShapecastFn( bvhData, options ) {
 
 	}
 
+	// With "distanceLimit" the distance to the nearest child left in a stack entry is kept beside it,
+	// and an entry the limit has passed by the time it is reached is dropped without fetching its node.
+	const limit = { declare: '', skipStep: '', push: '', test: '', ifKept: '', orSkipped: '' };
+	if ( distanceLimit ) {
+
+		limit.declare = wgslTagCode/* wgsl */`
+			var stackDist: array<f32, ${ BVH_STACK_DEPTH }>;
+			var skip = false;
+		`;
+		limit.skipStep = 'if ( skip ) {} else';
+		limit.push = 'stackDist[ pointer ] = bitcast<f32>( sorted.y & 0xfffffffcu );';
+		limit.test = wgslTagCode/* wgsl */`skip = stackDist[ pointer ] >= ${ distanceLimit };`;
+		limit.ifKept = 'if ( ! skip )';
+		limit.orSkipped = 'skip || ';
+
+	}
+
 	// The TLAS and per-cluster BLAS are traversed with a single shared stack and loop. A thread
 	// inside a cluster's BLAS ( using its transformed localShape ) and a thread still in the TLAS
 	// run the same loop body, keeping SIMD lanes converged instead of recursing into a separate
@@ -193,8 +213,7 @@ export function getShapecastFn( bvhData, options ) {
 			var current = vec2u( 0u );
 			var pointer: i32 = - 1;
 			var stack: array<u32, ${ BVH_STACK_DEPTH }>;
-			${ distanceLimit ? wgslTagCode`var stackDist: array<f32, ${ BVH_STACK_DEPTH }>;
-			var skip = false;` : '' }
+			${ limit.declare }
 
 			var blasDidHit: bool = false;
 			var objectIndex: u32 = 0;
@@ -208,7 +227,7 @@ export function getShapecastFn( bvhData, options ) {
 			loop {
 
 				let isLeaf = current.y >= ${ LEAF_FLAG }u;
-				${ distanceLimit ? 'if ( skip ) {} else' : '' }
+				${ limit.skipStep }
 				if ( ! isLeaf ) {
 
 					// test every child here
@@ -234,7 +253,7 @@ export function getShapecastFn( bvhData, options ) {
 							let others = sorted.yzw & vec3u( 3u );
 							pointer = pointer + 1;
 							stack[ pointer ] = ( current.x << 8u ) | ( others.z << 6u ) | ( others.y << 4u ) | ( others.x << 2u ) | ( count - 2u );
-							${ distanceLimit ? 'stackDist[ pointer ] = bitcast<f32>( sorted.y & 0xfffffffcu );' : '' }
+							${ limit.push }
 
 						}
 
@@ -322,11 +341,14 @@ export function getShapecastFn( bvhData, options ) {
 
 				// take the next nearest child of the node on top of the stack
 				let entry = stack[ pointer ];
-				${ distanceLimit ? wgslTagCode`skip = stackDist[ pointer ] >= ${ distanceLimit };` : '' }
-				${ distanceLimit ? 'if ( ! skip ) {' : '' }
-				current = ${ getChild }( ${ nodes }[ entry >> 8u ], ( entry >> 2u ) & 3u );
-				${ distanceLimit ? '}' : '' }
-				if ( ${ distanceLimit ? 'skip || ' : '' }( entry & 3u ) == 0u ) {
+				${ limit.test }
+				${ limit.ifKept } {
+
+					current = ${ getChild }( ${ nodes }[ entry >> 8u ], ( entry >> 2u ) & 3u );
+
+				}
+
+				if ( ${ limit.orSkipped }( entry & 3u ) == 0u ) {
 
 					pointer = pointer - 1;
 

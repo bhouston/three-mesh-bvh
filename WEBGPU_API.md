@@ -182,6 +182,13 @@ getShapecastFn(
 		// quantized bounds.
 		nodeDistanceFn?: function | null,
 
+		// float node, such as a module variable the range function
+		// lowers, holding the distance at or beyond which
+		// `boundsDistanceFn` or `nodeDistanceFn` reject bounds, in their
+		// units. With it the children left on the stack are skipped
+		// once the limit passes them.
+		distanceLimit?: Node | null,
+
 		// function node testing a leaf triangle range, called with the
 		// shape, the range's triangle offset and count, the
 		// "indexOffset" and "attributesOffset" of the geometry being
