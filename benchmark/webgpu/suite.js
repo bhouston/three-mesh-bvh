@@ -2,6 +2,8 @@ import { Box3, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, M
 import { WebGPURenderer, StorageBufferAttribute } from 'three/webgpu';
 import { storage, instanceIndex } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshBVH, SAH } from '/src/index.js';
+import { DEFAULT_OPTIONS } from '/src/core/Constants.js';
 import * as lib from '/src/webgpu/index.js';
 
 // rays traced per dispatch and dispatches per completion fence. The batch is large enough that
@@ -216,6 +218,34 @@ function geometryBytes( data ) {
 
 }
 
+function buildMeshBVHs( root, data, { spatialSplits, primitiveIntersectCost, targetLeafSize } ) {
+
+	// Some versions only expose spatial splits on MeshBVH. BVHComputeData uses the BVHs
+	// attached to geometry, which also lets the benchmark override the generated leaf policy.
+	const buildSpatialBVHs = spatialSplits && 'spatialSplits' in DEFAULT_OPTIONS && ! ( 'spatialSplits' in data );
+	if ( ! buildSpatialBVHs && primitiveIntersectCost === undefined && targetLeafSize === undefined ) return;
+
+	const buildOptions = { strategy: SAH };
+	if ( spatialSplits ) buildOptions.spatialSplits = true;
+	if ( targetLeafSize !== undefined ) buildOptions.targetLeafSize = targetLeafSize;
+	if ( primitiveIntersectCost !== undefined ) {
+
+		const costKey = 'primitiveIntersectCost' in DEFAULT_OPTIONS ? 'primitiveIntersectCost' : '_primitiveIntersectCost';
+		buildOptions[ costKey ] = primitiveIntersectCost;
+
+	}
+
+	root.traverse( object => {
+
+		if ( ! object.isMesh || object.isSkinnedMesh || object.isBatchedMesh ) return;
+
+		const geometry = object.geometry;
+		if ( ! geometry.boundsTree ) geometry.boundsTree = new MeshBVH( geometry, buildOptions );
+
+	} );
+
+}
+
 window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {} } = {} ) => {
 
 	// a glTF file is a scene of its own, as the generated scenes lack the large and thin triangles
@@ -258,6 +288,7 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 		// differences. Repeat the build if small ones matter.
 		const start = performance.now();
 		const data = new lib.BVHComputeData( root, options );
+		buildMeshBVHs( root, data, options );
 		await data.update();
 		const buildMs = performance.now() - start;
 
