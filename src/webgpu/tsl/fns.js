@@ -9,6 +9,8 @@ import { rayIntersectionResultStruct, rayStruct } from './structs.js';
  */
 export const closestPointToTriangle = wgslTagFn/* wgsl */`
 	// fn
+	// Voronoi region tests from Ericson's "Real-Time Collision Detection" (section 5.1.5), matching
+	// Triangle.closestPointToPoint.
 	fn closestPointToTriangle(
 		p: vec3f,
 		v0: vec3f,
@@ -16,7 +18,6 @@ export const closestPointToTriangle = wgslTagFn/* wgsl */`
 		v2: vec3f
 	) -> vec3f {
 
-		// Voronoi region tests from Ericson's "Real-Time Collision Detection" (section 5.1.5), matching Triangle.closestPointToPoint
 		let ab = v1 - v0;
 		let ac = v2 - v0;
 

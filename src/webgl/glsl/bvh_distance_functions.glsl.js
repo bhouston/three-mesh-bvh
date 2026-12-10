@@ -19,8 +19,8 @@ float dot2( vec3 v ) {
 
 }
 
-// Voronoi region tests from Ericson's "Real-Time Collision Detection" (section 5.1.5), matching Triangle.closestPointToPoint.
-// The barycoord is output in v0, v1, v2 weight order.
+// Voronoi region tests from Ericson's "Real-Time Collision Detection" (section 5.1.5), matching
+// Triangle.closestPointToPoint. The barycoord is output in v0, v1, v2 weight order.
 vec3 closestPointToTriangle( vec3 p, vec3 v0, vec3 v1, vec3 v2, out vec3 barycoord ) {
 
 	vec3 ab = v1 - v0;
