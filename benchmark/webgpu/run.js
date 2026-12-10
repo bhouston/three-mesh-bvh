@@ -64,6 +64,11 @@ const args = yargs( hideBin( process.argv ) )
 			requiresArg: true,
 			describe: 'Add a glTF file as the "model" scene',
 		},
+		inlineTriangles: {
+			type: 'boolean',
+			default: true,
+			describe: 'Store triangles inline, where BVHComputeData supports it',
+		},
 		targetLeafSize: {
 			type: 'number',
 			requiresArg: true,
@@ -106,10 +111,11 @@ async function main() {
 			scenes: args.scenes,
 			model: args.model && '/@fs/' + resolve( args.model ),
 			targetLeafSize: args.targetLeafSize,
+			inlineTriangles: args.inlineTriangles,
 		} );
 		result.head = execFileSync( GIT, [ 'rev-parse', 'HEAD' ], { encoding: 'utf8' } ).trim();
 		result.browser = await browser.version();
-		result.options = { targetLeafSize: args.targetLeafSize };
+		result.options = { targetLeafSize: args.targetLeafSize, inlineTriangles: args.inlineTriangles };
 
 		console.log( '\n| Scene | Query | Mqueries/s | Spread |' );
 		console.log( '| --- | --- | ---: | ---: |' );

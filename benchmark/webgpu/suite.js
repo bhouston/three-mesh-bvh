@@ -230,7 +230,7 @@ function buildMeshBVHs( root, targetLeafSize ) {
 
 }
 
-window.run = async ( { duration = 5, rounds = 2, model, scenes, targetLeafSize } = {} ) => {
+window.run = async ( { duration = 5, rounds = 2, model, scenes, targetLeafSize, inlineTriangles = true } = {} ) => {
 
 	// a glTF file is a scene of its own, as the generated scenes lack the large and thin triangles
 	// of real models
@@ -271,7 +271,7 @@ window.run = async ( { duration = 5, rounds = 2, model, scenes, targetLeafSize }
 		// ponytail: one build, which also warms up the core library, so this only shows large
 		// differences. Repeat the build if small ones matter.
 		const start = performance.now();
-		const data = new lib.BVHComputeData( root );
+		const data = new lib.BVHComputeData( root, { inlineTriangles } );
 		buildMeshBVHs( root, targetLeafSize );
 		await data.update();
 		const buildMs = performance.now() - start;
