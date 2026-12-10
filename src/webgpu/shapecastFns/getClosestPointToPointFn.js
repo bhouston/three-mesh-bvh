@@ -1,5 +1,5 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
-import { float, mat4, uint, vec3 } from 'three/tsl';
+import { bool, float, mat4, uint, vec3 } from 'three/tsl';
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { bvhNodeStruct, pointQueryResultStruct } from '../tsl/structs.js';
 import { closestPointToTriangle } from '../tsl/fns.js';
@@ -50,6 +50,24 @@ export function getClosestPointToPointFn( bvhData ) {
 		let barycoord = ${ closestPointToTriangle }( point, a, b, c );
 	`;
 
+	// Without a shear the squared distance to a triangle in world space is that in the local space of
+	// the object with each axis scaled by "localScale", which saves transforming its vertices.
+	const localScale = vec3().toVar( 'bvh_cppLocalScale' );
+	const isScaled = bool().toVar( 'bvh_cppIsScaled' );
+
+	// declares the vertices "la", "lb" and "lc" of triangle "ti" in the local space of the object
+	const localTriangleSnippet = bvhData.inlineTriangles ? wgslTagCode/* wgsl */`
+		let base = indexOffset + ti * 3u;
+		let la = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz );
+		let lb = la + bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
+		let lc = la + bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
+	` : wgslTagCode/* wgsl */`
+		let indices = ${ getTriangleIndices }( ti, indexOffset );
+		let la = ${ getVertexPosition }( indices.x, attributesOffset );
+		let lb = ${ getVertexPosition }( indices.y, attributesOffset );
+		let lc = ${ getVertexPosition }( indices.z, attributesOffset );
+	`;
+
 	const traversal = bvhData.getShapecastFn( {
 		name: 'bvh_ClosestPointToPointTraversal',
 		shapeStruct: 'vec3f',
@@ -89,10 +107,24 @@ export function getClosestPointToPointFn( bvhData ) {
 				var didHit = false;
 				let toWorld = ${ scratchToWorldMat };
 
-				let point = ${ worldPoint };
+				let scale = ${ localScale };
+				let scaled = ${ isScaled };
+				let point = select( ${ worldPoint }, shape * scale, scaled );
 				for ( var ti = offset; ti < offset + count; ti ++ ) {
 
-					${ closestPointSnippet }
+					${ localTriangleSnippet }
+					var a = la * scale;
+					var b = lb * scale;
+					var c = lc * scale;
+					if ( ! scaled ) {
+
+						a = ( toWorld * vec4f( la, 1.0 ) ).xyz;
+						b = ( toWorld * vec4f( lb, 1.0 ) ).xyz;
+						c = ( toWorld * vec4f( lc, 1.0 ) ).xyz;
+
+					}
+
+					let barycoord = ${ closestPointToTriangle }( point, a, b, c );
 					let delta = point - ( barycoord.x * a + barycoord.y * b + barycoord.z * c );
 					let distSq = dot( delta, delta );
 					if ( distSq < ${ closest } ) {
@@ -141,6 +173,8 @@ export function getClosestPointToPointFn( bvhData ) {
 				let trace = lengthSq.x + lengthSq.y + lengthSq.z;
 				let isotropic = 4.0 * det * det / ( trace * trace );
 				${ metric } = select( vec3f( isotropic ), diagonal, all( diagonal >= vec3f( isotropic ) ) );
+				${ localScale } = sqrt( lengthSq );
+				${ isScaled } = skew.x + skew.y + skew.z <= 1e-6 * trace;
 				return true;
 
 			}
