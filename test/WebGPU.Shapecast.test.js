@@ -113,6 +113,15 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'matches the CPU closest point to rotated, scaled, mirrored and sheared meshes', async () => {
+
+		const { count, mismatches } = await page.evaluate( () => window.testScenePoints( false ) );
+		expect( count ).toBeGreaterThan( 0 );
+		expect( mismatches ).toBe( 0 );
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'reads vertices packed without padding through getVertex, getVertexPosition, sampleTrianglePoint and raycasts', async () => {
 
 		const { values, expected } = await page.evaluate( () => window.testGetVertex() );
