@@ -90,7 +90,16 @@ export function getClosestPointToPointFn( bvhData ) {
 		let e1 = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz ), 0.0 ) ).xyz;
 		let e2 = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz ), 0.0 ) ).xyz;
 		let a = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz ), 1.0 ) ).xyz;
-		let distSq = ${ triangleDistanceSq }( point - a, e1, e2 );
+		// the plane of the triangle is no farther than the triangle
+		let p0 = point - a;
+		let nor = cross( e1, e2 );
+		let height = dot( nor, p0 );
+		var distSq = 3.402823e38;
+		if ( height * height < ${ closest } * dot( nor, nor ) ) {
+
+			distSq = ${ triangleDistanceSq }( p0, e1, e2 );
+
+		}
 	` : wgslTagCode/* wgsl */`
 		${ closestPointSnippet }
 		let delta = point - ( barycoord.x * a + barycoord.y * b + barycoord.z * c );
