@@ -2,7 +2,7 @@ import { BoxGeometry, BufferAttribute, DataUtils, Mesh, OrthographicCamera, Pers
 import { WebGPURenderer, StorageBufferAttribute, StructTypeNode } from 'three/webgpu';
 import { storage, uint, uniform } from 'three/tsl';
 import { MeshBVH, NOT_INTERSECTED, INTERSECTED, STOP_TRAVERSAL } from '../../src/index.js';
-import { BVHComputeData, ndcToCameraRay, wgslTagFn, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct, bvhNodeBoundsStruct } from '../../src/webgpu/index.js';
+import { BVHComputeData, closestPointToTriangle, ndcToCameraRay, wgslTagFn, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct, bvhNodeBoundsStruct } from '../../src/webgpu/index.js';
 
 async function init() {
 
@@ -397,6 +397,32 @@ async function init() {
 			// distance, indices match getTriangleIndices, |x| and |z| of the hit triangle's first vertex
 			hits: [ hitValues[ 0 ], hits[ 1 ], hitValues[ 2 ], hitValues[ 3 ], hitValues[ 4 ], hits[ 5 ], hitValues[ 6 ], hitValues[ 7 ] ],
 		};
+
+	};
+
+	// "cases" holds 12 floats per case: the point, then the three triangle vertices. Returns the
+	// barycoord from the WGSL "closestPointToTriangle" as 3 floats per case.
+	window.testClosestPointToTriangle = async cases => {
+
+		const count = cases.length / 12;
+		const input = storage( new StorageBufferAttribute( new Float32Array( cases ), 1 ), 'float', cases.length ).toReadOnly();
+		const bits = await readCompute( output => wgslTagFn`
+			fn closestPoints() -> void {
+				for ( var i = 0u; i < ${ count }u; i ++ ) {
+					let o = i * 12u;
+					let p = vec3f( ${ input }[ o ], ${ input }[ o + 1u ], ${ input }[ o + 2u ] );
+					let a = vec3f( ${ input }[ o + 3u ], ${ input }[ o + 4u ], ${ input }[ o + 5u ] );
+					let b = vec3f( ${ input }[ o + 6u ], ${ input }[ o + 7u ], ${ input }[ o + 8u ] );
+					let c = vec3f( ${ input }[ o + 9u ], ${ input }[ o + 10u ], ${ input }[ o + 11u ] );
+					let barycoord = ${ closestPointToTriangle }( p, a, b, c );
+					${ output }[ i * 3u ] = bitcast<u32>( barycoord.x );
+					${ output }[ i * 3u + 1u ] = bitcast<u32>( barycoord.y );
+					${ output }[ i * 3u + 2u ] = bitcast<u32>( barycoord.z );
+				}
+			}
+		`(), count * 3 );
+
+		return Array.from( new Float32Array( new Uint32Array( bits ).buffer ) );
 
 	};
 
