@@ -112,6 +112,7 @@ export function getShapecastFn( bvhData, options ) {
 		boundsDistanceFn = null,
 		nodeDistanceFn = null,
 		distanceLimit = null,
+		eagerLeaves = false,
 		intersectRangeFn,
 		transformShapeFn = null,
 		transformResultFn = null,
@@ -194,6 +195,41 @@ export function getShapecastFn( bvhData, options ) {
 
 	}
 
+	// With "eagerLeaves" the triangles of the leaf children of a node are tested where the node is
+	// visited rather than in a step of their own, in the order they are stored.
+	let eagerSnippet = '';
+	if ( eagerLeaves ) {
+
+		eagerSnippet = wgslTagCode/* wgsl */`
+			let leaves = ( vec4u( node.childHigh[ 0 ], node.childHigh[ 0 ], node.childHigh[ 1 ], node.childHigh[ 1 ] ) >> vec4u( 15u, 31u, 15u, 31u ) ) & vec4u( 1u );
+			if ( ! isTLAS ) {
+
+				for ( var i = 0u; i < 4u; i ++ ) {
+
+					if ( leaves[ i ] != 0u && dist[ i ] >= 0.0 ) {
+
+						let leaf = ${ getChild }( node, i );
+						let rangeResult = u32( ${ intersectRangeFn }( localShape, leaf.x, leaf.y & 0x0000ffffu, indexOffset, attributesOffset, ${ resultArg } ) );
+						blasDidHit = rangeResult != ${ NOT_INTERSECTED }u || blasDidHit;
+						if ( rangeResult == ${ STOP_TRAVERSAL }u ) {
+
+							${ transformResultSnippet }
+							${ resetShapeSnippet }
+							return true;
+
+						}
+
+					}
+
+				}
+
+				dist = select( dist, vec4f( - 1.0 ), leaves != vec4u( 0u ) );
+
+			}
+		`;
+
+	}
+
 	// The TLAS and per-cluster BLAS are traversed with a single shared stack and loop. A thread
 	// inside a cluster's BLAS ( using its transformed localShape ) and a thread still in the TLAS
 	// run the same loop body, keeping SIMD lanes converged instead of recursing into a separate
@@ -233,7 +269,8 @@ export function getShapecastFn( bvhData, options ) {
 					// test every child here
 					let node = ${ nodes }[ current.x ];
 					${ boundsSnippet }
-					let dist = ${ distSnippet };
+					var dist = ${ distSnippet };
+					${ eagerSnippet }
 
 					// Sort the children by distance, with the index of each child in the low bits of
 					// its key. The children that are not intersected sort last.
