@@ -1,4 +1,5 @@
 /** @import { Object3D, BufferGeometry, Vector4 } from 'three' */
+/** @import { Node } from 'three/webgpu' */
 import { Matrix4, Mesh, Group } from 'three';
 import { StorageBufferAttribute, StructTypeNode } from 'three/webgpu';
 import { storage } from 'three/tsl';

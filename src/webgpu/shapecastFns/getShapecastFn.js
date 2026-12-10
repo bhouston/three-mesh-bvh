@@ -1,4 +1,4 @@
-/** @import { StructTypeNode } from 'three/webgpu' */
+/** @import { Node, StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { bvhNodeStruct, bvhNodeBoundsStruct, bvhChildBoundsStruct } from '../tsl/structs.js';
