@@ -108,6 +108,7 @@ export function getShapecastFn( bvhData, options ) {
 		intersectsBoundsFn = null,
 		boundsDistanceFn = null,
 		nodeDistanceFn = null,
+		distanceLimit = null,
 		intersectRangeFn,
 		transformShapeFn = null,
 		transformResultFn = null,
@@ -192,6 +193,8 @@ export function getShapecastFn( bvhData, options ) {
 			var current = vec2u( 0u );
 			var pointer: i32 = - 1;
 			var stack: array<u32, ${ BVH_STACK_DEPTH }>;
+			${ distanceLimit ? wgslTagCode`var stackDist: array<f32, ${ BVH_STACK_DEPTH }>;
+			var skip = false;` : '' }
 
 			var blasDidHit: bool = false;
 			var objectIndex: u32 = 0;
@@ -205,6 +208,7 @@ export function getShapecastFn( bvhData, options ) {
 			loop {
 
 				let isLeaf = current.y >= ${ LEAF_FLAG }u;
+				${ distanceLimit ? 'if ( skip ) {} else' : '' }
 				if ( ! isLeaf ) {
 
 					// test every child here
@@ -230,6 +234,7 @@ export function getShapecastFn( bvhData, options ) {
 							let others = sorted.yzw & vec3u( 3u );
 							pointer = pointer + 1;
 							stack[ pointer ] = ( current.x << 8u ) | ( others.z << 6u ) | ( others.y << 4u ) | ( others.x << 2u ) | ( count - 2u );
+							${ distanceLimit ? 'stackDist[ pointer ] = bitcast<f32>( sorted.y & 0xfffffffcu );' : '' }
 
 						}
 
@@ -317,8 +322,11 @@ export function getShapecastFn( bvhData, options ) {
 
 				// take the next nearest child of the node on top of the stack
 				let entry = stack[ pointer ];
+				${ distanceLimit ? wgslTagCode`skip = stackDist[ pointer ] >= ${ distanceLimit };` : '' }
+				${ distanceLimit ? 'if ( ! skip ) {' : '' }
 				current = ${ getChild }( ${ nodes }[ entry >> 8u ], ( entry >> 2u ) & 3u );
-				if ( ( entry & 3u ) == 0u ) {
+				${ distanceLimit ? '}' : '' }
+				if ( ${ distanceLimit ? 'skip || ' : '' }( entry & 3u ) == 0u ) {
 
 					pointer = pointer - 1;
 

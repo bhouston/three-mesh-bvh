@@ -102,6 +102,7 @@ export function getClosestPointToPointFn( bvhData ) {
 		shapeStruct: 'vec3f',
 		resultStruct: pointQueryResultStruct,
 
+		distanceLimit: closest,
 		nodeDistanceFn: wgslTagFn/* wgsl */`
 			fn cppNodeDistance( point: vec3f, node: ${ bvhNodeStruct }, result: ptr<function, ${ pointQueryResultStruct }> ) -> vec4f {
 
