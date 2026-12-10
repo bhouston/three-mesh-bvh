@@ -1,43 +1,82 @@
 // Measures the WebGPU ray and closest point query throughput of the working tree.
 //
-//   npm run benchmark-webgpu -- [--seconds=5] [--rounds=2] [--scenes=knot,debris,instances] [--out=results.json] [--model=scene.glb] [--eye=x,y,z]
-//     [--inlineTriangles] [--spatialSplits] [--primitiveIntersectCost=1] [--targetLeafSize=1]
+//   npm run benchmark-webgpu -- --help
 //
 // To compare two branches, run it on each, for example by merging this branch into the other.
-// "--primitiveIntersectCost" and "--targetLeafSize" tune SAH mesh BVH builds. "--model" adds a
-// glTF file as the "model" scene and "--eye" places the camera, which looks at the scene center.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import puppeteer from 'puppeteer';
+import yargs from 'yargs';
+import { hideBin } from 'yargs/helpers';
 
-const args = Object.fromEntries( process.argv.slice( 2 ).map( arg => arg.replace( /^--/, '' ).split( '=' ) ) );
 const GIT = process.env.GIT || 'git';
 
-function readPositiveNumber( name, valid = Number.isFinite ) {
+function positiveNumber( name, isValid = Number.isFinite ) {
 
-	if ( ! ( name in args ) ) return undefined;
+	return value => {
 
-	const value = Number( args[ name ] );
-	if ( value <= 0 || ! valid( value ) ) {
+		if ( ! isValid( value ) || value <= 0 ) {
 
-		throw new Error( `Invalid --${ name } value: ${ args[ name ] }` );
+			throw new Error( `Invalid --${ name } value: ${ value }` );
 
-	}
+		}
 
-	return value;
+		return value;
+
+	};
 
 }
 
-async function main() {
+const args = yargs( hideBin( process.argv ) )
+	.scriptName( 'npm run benchmark-webgpu --' )
+	.usage( '$0 [options]' )
+	.parserConfiguration( { 'duplicate-arguments-array': false } )
+	.options( {
+		duration: {
+			type: 'number',
+			requiresArg: true,
+			default: 5,
+			coerce: positiveNumber( 'duration' ),
+			describe: 'Measurement duration in seconds per round',
+		},
+		rounds: {
+			type: 'number',
+			requiresArg: true,
+			default: 2,
+			coerce: positiveNumber( 'rounds', Number.isSafeInteger ),
+			describe: 'Number of measurement rounds',
+		},
+		scenes: {
+			type: 'string',
+			requiresArg: true,
+			coerce: value => value.split( ',' ),
+			describe: 'Comma-separated scene names (default: all)',
+		},
+		out: {
+			type: 'string',
+			requiresArg: true,
+			describe: 'Write JSON results to this file',
+		},
+		model: {
+			type: 'string',
+			requiresArg: true,
+			describe: 'Add a glTF file as the "model" scene',
+		},
+		targetLeafSize: {
+			type: 'number',
+			requiresArg: true,
+			coerce: positiveNumber( 'targetLeafSize', Number.isSafeInteger ),
+			describe: 'Target leaf size for SAH mesh BVH builds',
+		},
+	} )
+	.strict()
+	.help()
+	.version( false )
+	.parseSync();
 
-	const options = {
-		inlineTriangles: 'inlineTriangles' in args,
-		spatialSplits: 'spatialSplits' in args,
-		primitiveIntersectCost: readPositiveNumber( 'primitiveIntersectCost' ),
-		targetLeafSize: readPositiveNumber( 'targetLeafSize', Number.isSafeInteger ),
-	};
+async function main() {
 
 	const server = await createServer( {
 		configFile: false,
@@ -62,16 +101,15 @@ async function main() {
 		await page.waitForFunction( 'window.run !== undefined' );
 
 		const result = await page.evaluate( options => window.run( options ), {
-			seconds: Number( args.seconds || 5 ),
-			rounds: Number( args.rounds || 2 ),
-			scenes: args.scenes?.split( ',' ),
+			duration: args.duration,
+			rounds: args.rounds,
+			scenes: args.scenes,
 			model: args.model && '/@fs/' + resolve( args.model ),
-			eye: args.eye?.split( ',' ).map( Number ),
-			options,
+			targetLeafSize: args.targetLeafSize,
 		} );
 		result.head = execFileSync( GIT, [ 'rev-parse', 'HEAD' ], { encoding: 'utf8' } ).trim();
 		result.browser = await browser.version();
-		result.options = options;
+		result.options = { targetLeafSize: args.targetLeafSize };
 
 		console.log( '\n| Scene | Query | Mqueries/s | Spread |' );
 		console.log( '| --- | --- | ---: | ---: |' );

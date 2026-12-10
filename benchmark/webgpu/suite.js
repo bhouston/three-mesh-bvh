@@ -3,7 +3,6 @@ import { WebGPURenderer, StorageBufferAttribute } from 'three/webgpu';
 import { storage, instanceIndex } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshBVH, SAH } from '/src/index.js';
-import { DEFAULT_OPTIONS } from '/src/core/Constants.js';
 import * as lib from '/src/webgpu/index.js';
 
 // rays traced per dispatch and dispatches per completion fence. The batch is large enough that
@@ -88,15 +87,13 @@ const SCENES = {
 
 };
 
-// "camera" rays are a coherent perspective grid from the eye toward the center of the scene.
-// "diffuse" rays are incoherent, leaving the surfaces the camera rays hit in random directions
-// of the hemisphere of the normal. "shadow" rays are diffuse rays with a finite length, traced
-// as an any-hit query. The closest point queries are "near" points just off of the surfaces the
-// camera rays hit, as for collisions, a coherent "grid" over the scene bounds, as for SDF
-// generation, and incoherent "random" points in the scene bounds. "camera" is the rays and hits
-// of the camera rays, for the other kinds.
-const QUERIES = [ 'camera', 'diffuse', 'shadow', 'near', 'grid', 'random' ];
-const POINT_QUERIES = [ 'near', 'grid', 'random' ];
+// Camera rays form a perspective grid from the eye toward the scene center. Bounce and shadow
+// rays leave camera hits in random directions in the normal hemisphere. Shadow rays have a
+// finite length and use any-hit traversal. Closest-point inputs are near camera hits, on a
+// regular grid across the scene bounds, or randomly distributed within those bounds.
+const POINT_QUERIES = [ 'closest-near', 'closest-grid', 'closest-random' ];
+const QUERIES = [ 'ray-camera', 'ray-bounce', 'ray-shadow', ...POINT_QUERIES ];
+
 function makeRays( kind, box, eye, camera ) {
 
 	const rand = randomGenerator();
@@ -125,21 +122,21 @@ function makeRays( kind, box, eye, camera ) {
 
 	for ( let i = 0; i < RAY_COUNT; i ++ ) {
 
-		if ( kind === 'camera' ) {
+		if ( kind === 'ray-camera' ) {
 
 			const u = ( ( i % width ) + 0.5 ) / width - 0.5;
 			const v = ( Math.floor( i / width ) + 0.5 ) / width - 0.5;
 			origin.copy( eye );
 			direction.copy( forward ).addScaledVector( right, u ).addScaledVector( up, v ).normalize();
 
-		} else if ( kind === 'grid' ) {
+		} else if ( kind === 'closest-grid' ) {
 
 			const x = i % gridWidth;
 			const y = Math.floor( i / gridWidth ) % gridWidth;
 			const z = Math.floor( i / gridWidth ** 2 );
 			origin.set( x + 0.5, y + 0.5, z + 0.5 ).divideScalar( gridWidth ).multiply( size ).add( box.min );
 
-		} else if ( kind === 'random' ) {
+		} else if ( kind === 'closest-random' ) {
 
 			origin.set( rand(), rand(), rand() ).multiply( size ).add( box.min );
 
@@ -151,7 +148,7 @@ function makeRays( kind, box, eye, camera ) {
 			origin.fromArray( camera.rays, offset ).addScaledVector( direction, camera.results[ offset + 3 ] );
 			normal.fromArray( camera.results, offset ).normalize();
 			if ( normal.dot( direction ) > 0 ) normal.negate();
-			origin.addScaledVector( normal, ( kind === 'near' ? 1e-2 : 1e-5 ) * diagonal );
+			origin.addScaledVector( normal, ( kind === 'closest-near' ? 1e-2 : 1e-5 ) * diagonal );
 
 			do {
 
@@ -164,7 +161,7 @@ function makeRays( kind, box, eye, camera ) {
 
 		}
 
-		const maxDist = kind === 'shadow' ? diagonal * 0.25 : 0;
+		const maxDist = kind === 'ray-shadow' ? diagonal * 0.25 : 0;
 		rays.set( [ origin.x, origin.y, origin.z, maxDist, direction.x, direction.y, direction.z, 0 ], i * 8 );
 
 	}
@@ -173,80 +170,67 @@ function makeRays( kind, box, eye, camera ) {
 
 }
 
-// one dispatch runs every query and writes the normal, distance, barycoord and side of its
-// result, with a distance of -1 for a miss, so all of it is computed
+// Ray hits include normals for generating secondary rays. Point queries write the closest
+// position and distance. Both use a distance of -1 for a miss. Shadows write an occlusion flag.
 function makeKernel( data, rays, kind ) {
 
 	const { wgslTagFn, wgslTagCode, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct } = lib;
 	const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
-	const outputAttribute = new StorageBufferAttribute( RAY_COUNT * 2, 4 );
-	const output = storage( outputAttribute, 'vec4' );
+	const isShadow = kind === 'ray-shadow';
+	const isPointQuery = POINT_QUERIES.includes( kind );
+	const resultStride = isShadow ? 1 : isPointQuery ? 4 : 8;
+	const outputAttribute = isShadow ?
+		new StorageBufferAttribute( new Uint32Array( RAY_COUNT ), 1 ) :
+		new StorageBufferAttribute( RAY_COUNT * resultStride / 4, 4 );
+	const output = storage( outputAttribute, isShadow ? 'uint' : 'vec4' );
 	const shader = wgslTagFn/* wgsl */`
-		fn runRay( id: u32 ) -> void {
+		fn runQuery( id: u32 ) -> void {
 
-			var ray: ${ rayStruct };
-			let a = ${ input }[ id * 2u ];
-			let b = ${ input }[ id * 2u + 1u ];
-			ray.origin = a.xyz;
-			ray.direction = b.xyz;
-			ray.maxDist = a.w;
-
-			${ POINT_QUERIES.includes( kind ) ? wgslTagCode`
+			${ isPointQuery ? wgslTagCode`
 				var point: ${ pointQueryResultStruct };
-				let found = ${ data.fns.closestPointToPoint }( ray.origin, &point );
-				${ output }[ id * 2u ] = vec4f( point.faceNormal, select( - 1.0, sqrt( point.distanceSq ), found ) );
-				${ output }[ id * 2u + 1u ] = vec4f( point.barycoord, point.side );
+				let found = ${ data.fns.closestPointToPoint }( ${ input }[ id * 2u ].xyz, &point );
+				${ output }[ id ] = vec4f( point.closestPoint, select( - 1.0, sqrt( point.distanceSq ), found ) );
 			` : wgslTagCode`
-				var hit: ${ rayIntersectionResultStruct };
-				${ kind === 'shadow' ? wgslTagCode`hit.didHit = ${ data.fns.raycastAnyHit }( ray );` : wgslTagCode`${ data.fns.raycastFirstHit }( ray, &hit );` }
-				${ output }[ id * 2u ] = vec4f( hit.normal, select( - 1.0, hit.dist, hit.didHit ) );
-				${ output }[ id * 2u + 1u ] = vec4f( hit.barycoord, hit.side );
+				var ray: ${ rayStruct };
+				let a = ${ input }[ id * 2u ];
+				ray.origin = a.xyz;
+				ray.direction = ${ input }[ id * 2u + 1u ].xyz;
+				ray.maxDist = a.w;
+
+				${ isShadow ? wgslTagCode`
+					${ output }[ id ] = select( 0u, 1u, ${ data.fns.raycastAnyHit }( ray ) );
+				` : wgslTagCode`
+					var hit: ${ rayIntersectionResultStruct };
+					${ data.fns.raycastFirstHit }( ray, &hit );
+					${ output }[ id * 2u ] = vec4f( hit.normal, select( - 1.0, hit.dist, hit.didHit ) );
+					${ output }[ id * 2u + 1u ] = vec4f( hit.barycoord, hit.side );
+				` }
 			` }
 
 		}
 	`;
 
-	return { kernel: shader( { id: instanceIndex } ).compute( RAY_COUNT, [ 64 ] ), outputAttribute };
+	return { kernel: shader( { id: instanceIndex } ).compute( RAY_COUNT, [ 64 ] ), outputAttribute, resultStride };
 
 }
 
-// the size of the index, vertex attribute and inlined triangle data
-function geometryBytes( data ) {
+function buildMeshBVHs( root, targetLeafSize ) {
 
-	const { geometry, triangles } = data.storage;
-	return geometry.proxyNode.value.array.byteLength + ( data.inlineTriangles ? triangles.proxyNode.value.array.byteLength : 0 );
+	if ( targetLeafSize === undefined ) return;
 
-}
-
-function buildMeshBVHs( root, data, { spatialSplits, primitiveIntersectCost, targetLeafSize } ) {
-
-	// Some versions only expose spatial splits on MeshBVH. BVHComputeData uses the BVHs
-	// attached to geometry, which also lets the benchmark override the generated leaf policy.
-	const buildSpatialBVHs = spatialSplits && 'spatialSplits' in DEFAULT_OPTIONS && ! ( 'spatialSplits' in data );
-	if ( ! buildSpatialBVHs && primitiveIntersectCost === undefined && targetLeafSize === undefined ) return;
-
-	const buildOptions = { strategy: SAH };
-	if ( spatialSplits ) buildOptions.spatialSplits = true;
-	if ( targetLeafSize !== undefined ) buildOptions.targetLeafSize = targetLeafSize;
-	if ( primitiveIntersectCost !== undefined ) {
-
-		const costKey = 'primitiveIntersectCost' in DEFAULT_OPTIONS ? 'primitiveIntersectCost' : '_primitiveIntersectCost';
-		buildOptions[ costKey ] = primitiveIntersectCost;
-
-	}
-
+	// BVHComputeData reuses the BVHs attached to geometries.
 	root.traverse( object => {
 
 		if ( ! object.isMesh || object.isSkinnedMesh || object.isBatchedMesh ) return;
 
 		const geometry = object.geometry;
-		if ( ! geometry.boundsTree ) geometry.boundsTree = new MeshBVH( geometry, buildOptions );
+		if ( ! geometry.boundsTree ) geometry.boundsTree = new MeshBVH( geometry, { strategy: SAH, targetLeafSize } );
 
 	} );
 
 }
 
-window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {} } = {} ) => {
+window.run = async ( { duration = 5, rounds = 2, model, scenes, targetLeafSize } = {} ) => {
 
 	// a glTF file is a scene of its own, as the generated scenes lack the large and thin triangles
 	// of real models
@@ -277,18 +261,18 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 		const root = await SCENES[ scene ]();
 		root.updateMatrixWorld( true );
 
-		// by default the camera looks at the scene from outside of it
+		// The camera looks toward the scene center from beyond its bounds.
 		const box = new Box3().setFromObject( root );
-		const sceneEye = eye ? new Vector3( ...eye ) : box.getCenter( new Vector3() );
-		if ( ! eye ) sceneEye.z += box.getSize( new Vector3() ).length();
+		const sceneEye = box.getCenter( new Vector3() );
+		sceneEye.z += box.getSize( new Vector3() ).length();
 
 		let camera = null;
 
 		// ponytail: one build, which also warms up the core library, so this only shows large
 		// differences. Repeat the build if small ones matter.
 		const start = performance.now();
-		const data = new lib.BVHComputeData( root, options );
-		buildMeshBVHs( root, data, options );
+		const data = new lib.BVHComputeData( root );
+		buildMeshBVHs( root, targetLeafSize );
 		await data.update();
 		const buildMs = performance.now() - start;
 
@@ -296,15 +280,19 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 
 			// compile, and read back the results to count the hits and feed the camera hits to the other kinds
 			const rays = makeRays( query, box, sceneEye, camera );
-			const { kernel, outputAttribute } = makeKernel( data, rays, query );
+			const { kernel, outputAttribute, resultStride } = makeKernel( data, rays, query );
 			await renderer.computeAsync( kernel );
-			const results = new Float32Array( await renderer.getArrayBufferAsync( outputAttribute ) );
-			if ( query === 'camera' ) camera = { rays, results };
+			const buffer = await renderer.getArrayBufferAsync( outputAttribute );
+			const isShadow = query === 'ray-shadow';
+			const results = isShadow ? new Uint32Array( buffer ) : new Float32Array( buffer );
+			if ( query === 'ray-camera' ) camera = { rays, results };
 
+			const hitOffset = isShadow ? 0 : 3;
+			const hitThreshold = isShadow ? 1 : 0;
 			let hits = 0;
 			for ( let i = 0; i < RAY_COUNT; i ++ ) {
 
-				if ( results[ 8 * i + 3 ] >= 0 ) hits ++;
+				if ( results[ resultStride * i + hitOffset ] >= hitThreshold ) hits ++;
 
 			}
 
@@ -327,7 +315,7 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 					completed += BATCH_SIZE;
 					end = performance.now();
 
-				} while ( end - start < seconds * 1000 );
+				} while ( end - start < duration * 1000 );
 
 				const trial = { scene, query, round, completed, seconds: ( end - start ) / 1000 };
 				trial.mqueries = completed * RAY_COUNT / trial.seconds / 1e6;
@@ -352,7 +340,7 @@ window.run = async ( { seconds = 5, rounds = 2, model, scenes, eye, options = {}
 			scene,
 			buildMs,
 			nodeBytes: data.storage.nodes.proxyNode.value.array.byteLength,
-			geometryBytes: geometryBytes( data ),
+			geometryBytes: data.storage.geometry.proxyNode.value.array.byteLength,
 		} );
 
 		data.dispose();
