@@ -33,6 +33,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 		shapeStruct: traversalRayStruct,
 		resultStruct: rayIntersectionResultStruct,
 
+		distanceLimit: closest,
 		nodeDistanceFn: wgslTagFn/* wgsl */`
 			fn rayNodeDistance( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> vec4f {
 
