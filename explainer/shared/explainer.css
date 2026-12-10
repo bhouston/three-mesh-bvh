@@ -228,7 +228,6 @@ html, body {
 
 .dg text {
 	font-family: var( --font );
-	fill: var( --ink );
 }
 
 .dg .mono {
