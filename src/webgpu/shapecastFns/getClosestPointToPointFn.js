@@ -87,10 +87,10 @@ export function getClosestPointToPointFn( bvhData ) {
 	// declares the squared distance "distSq" from "point" to triangle "ti"
 	const distanceSnippet = bvhData.inlineTriangles ? wgslTagCode/* wgsl */`
 		let base = indexOffset + ti * 3u;
-		let e1 = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz ), 0.0 ) ).xyz;
-		let e2 = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz ), 0.0 ) ).xyz;
-		let a = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz ), 1.0 ) ).xyz;
-		let distSq = ${ triangleDistanceSq }( point - a, e1, e2 );
+		let e1 = toWorld3 * bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
+		let e2 = toWorld3 * bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
+		let a = toWorld3 * bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz );
+		let distSq = ${ triangleDistanceSq }( offset0 - a, e1, e2 );
 	` : wgslTagCode/* wgsl */`
 		${ closestPointSnippet }
 		let delta = point - ( barycoord.x * a + barycoord.y * b + barycoord.z * c );
@@ -137,6 +137,8 @@ export function getClosestPointToPointFn( bvhData ) {
 				let toWorld = ${ scratchToWorldMat };
 
 				let point = ${ worldPoint };
+				let toWorld3 = mat3x3f( toWorld[ 0 ].xyz, toWorld[ 1 ].xyz, toWorld[ 2 ].xyz );
+				let offset0 = point - toWorld[ 3 ].xyz;
 				for ( var ti = offset; ti < offset + count; ti ++ ) {
 
 					${ distanceSnippet }
