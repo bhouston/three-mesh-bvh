@@ -50,6 +50,53 @@ export function getClosestPointToPointFn( bvhData ) {
 		let barycoord = ${ closestPointToTriangle }( point, a, b, c );
 	`;
 
+	// The squared distance from a point to a triangle, as "closestPointToTriangle" finds it, from the
+	// offset "p0" of the point from the first vertex and the edges to the second and third.
+	const triangleDistanceSq = wgslTagFn/* wgsl */`
+		fn bvh_cppTriangleDistanceSq( p0: vec3f, e1: vec3f, e2: vec3f ) -> f32 {
+
+			let nor = cross( e2, e1 );
+			let q = cross( nor, p0 );
+			let d = 1.0 / dot( nor, nor );
+			var u = - d * dot( q, e2 );
+			var v = d * dot( q, e1 );
+			if ( u < 0.0 ) {
+
+				v = 1.0 - clamp( dot( e2 - p0, e2 ) / dot( e2, e2 ), 0.0, 1.0 );
+				u = 0.0;
+
+			} else if ( v < 0.0 ) {
+
+				u = clamp( dot( p0, e1 ) / dot( e1, e1 ), 0.0, 1.0 );
+				v = 0.0;
+
+			} else if ( 1.0 - u - v < 0.0 ) {
+
+				let e21 = e2 - e1;
+				v = clamp( dot( p0 - e1, e21 ) / dot( e21, e21 ), 0.0, 1.0 );
+				u = 1.0 - v;
+
+			}
+
+			let delta = p0 - u * e1 - v * e2;
+			return dot( delta, delta );
+
+		}
+	`;
+
+	// declares the squared distance "distSq" from "point" to triangle "ti"
+	const distanceSnippet = bvhData.inlineTriangles ? wgslTagCode/* wgsl */`
+		let base = indexOffset + ti * 3u;
+		let e1 = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz ), 0.0 ) ).xyz;
+		let e2 = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz ), 0.0 ) ).xyz;
+		let a = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz ), 1.0 ) ).xyz;
+		let distSq = ${ triangleDistanceSq }( point - a, e1, e2 );
+	` : wgslTagCode/* wgsl */`
+		${ closestPointSnippet }
+		let delta = point - ( barycoord.x * a + barycoord.y * b + barycoord.z * c );
+		let distSq = dot( delta, delta );
+	`;
+
 	const traversal = bvhData.getShapecastFn( {
 		name: 'bvh_ClosestPointToPointTraversal',
 		shapeStruct: 'vec3f',
@@ -92,9 +139,7 @@ export function getClosestPointToPointFn( bvhData ) {
 				let point = ${ worldPoint };
 				for ( var ti = offset; ti < offset + count; ti ++ ) {
 
-					${ closestPointSnippet }
-					let delta = point - ( barycoord.x * a + barycoord.y * b + barycoord.z * c );
-					let distSq = dot( delta, delta );
+					${ distanceSnippet }
 					if ( distSq < ${ closest } ) {
 
 						${ closest } = distSq;

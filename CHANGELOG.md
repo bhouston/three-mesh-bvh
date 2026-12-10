@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - BVHComputeData: Automatically generated BVHs end a leaf where the surface area heuristic says to rather than at 10 triangles, for faster ray queries at the cost of more nodes.
 - BVHComputeData: "closestPointToPoint" tests a point against the quantized bounds of the four children of a node at once, in the local space of the object, for faster closest point queries.
 - BVHComputeData: "closestPointToPoint" reads the triangle records of "inlineTriangles" and derives its result once the traversal is complete, for faster closest point queries with "inlineTriangles".
+- BVHComputeData: "closestPointToPoint" finds the distance to a triangle of "inlineTriangles" from its edges, for faster closest point queries with "inlineTriangles".
 - BVHComputeData: "getShapecastFn" takes "boundsDistanceFn" or "nodeDistanceFn" to traverse the nearest bounds first in place of "boundsOrderFn", which is removed.
 
 ### Fixed
