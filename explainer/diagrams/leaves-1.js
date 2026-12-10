@@ -45,7 +45,7 @@ export default function ( d ) {
 
 	d.add( group( 'stats', [
 		stat( 'tris', RX, Math.round( first.triangles ), [ 'triangles tested', 'per ray' ] ),
-		stat( 'nodes', RX + 222, first.nodes.toFixed( 1 ), [ 'nodes visited', 'per ray' ] ),
+		stat( 'nodes', RX + 222, Math.round( first.nodes ), [ 'nodes visited', 'per ray' ] ),
 		stat( 'count', RX + 420, first.leaves.length, [ 'leaves' ] ),
 	] ) );
 
@@ -95,7 +95,7 @@ export default function ( d ) {
 
 		count( '#tris-v', Math.round( last.triangles ), Math.round( tree.triangles ) );
 		count( '#count-v', last.leaves.length, tree.leaves.length );
-		tl.set( '#nodes-v', { textContent: tree.nodes.toFixed( 1 ) }, at + 0.7 );
+		tl.set( '#nodes-v', { textContent: Math.round( tree.nodes ) }, at + 0.7 );
 
 	};
 
