@@ -188,7 +188,22 @@ export function getShapecastFn( bvhData, options ) {
 		`;
 		limit.skipStep = 'if ( skip ) {} else';
 		limit.push = 'stackDist[ pointer ] = bitcast<f32>( sorted.y & 0xfffffffcu );';
-		limit.test = wgslTagCode/* wgsl */`skip = stackDist[ pointer ] >= ${ distanceLimit };`;
+		limit.test = wgslTagCode/* wgsl */`
+			skip = stackDist[ pointer ] >= ${ distanceLimit };
+
+			// drop up to two more entries the limit has passed with this one, down to the first of the BLAS
+			let floor = select( tlasReset, - 1, isTLAS ) + 1;
+			if ( skip && pointer > floor && stackDist[ pointer - 1 ] >= ${ distanceLimit } ) {
+
+				pointer = pointer - 1;
+				if ( pointer > floor && stackDist[ pointer - 1 ] >= ${ distanceLimit } ) {
+
+					pointer = pointer - 1;
+
+				}
+
+			}
+		`;
 		limit.ifKept = 'if ( ! skip )';
 		limit.orSkipped = 'skip || ';
 
