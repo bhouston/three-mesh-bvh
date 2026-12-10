@@ -1,0 +1,214 @@
+{
+	"title": "How I doubled three-mesh-bvh GPU performance",
+	"brand": "ben3d.ca",
+	"voiceId": "ze51kCvuqfZeHmPy38XW",
+	"speed": 1.25,
+	"say": {
+		"three-mesh-bvh": "three mesh B V H",
+		"tinybvh": "tiny B V H",
+		"vec4": "vec four",
+		"Ylitie": "Ilitie",
+		"WGSL": "W G S L",
+		"GIBS": "gibs"
+	},
+	"segments": [
+		{
+			"id": "title",
+			"duration": 3,
+			"title": {
+				"kicker": "three-mesh-bvh · WebGPU",
+				"text": "Doubling GPU ray query performance",
+				"sub": "Seven ideas that held up, and the ones that didn't"
+			}
+		},
+		{
+			"id": "open-1",
+			"text": "three-mesh-bvh is the library that answers one question for three.js: what does this ray hit? Over the last few weeks I doubled the performance of its GPU queries."
+		},
+		{
+			"id": "open-2",
+			"text": "I tried more than twenty ideas to get there. Most of them didn't give consistent gains, and a few made things worse. This video covers the ones that held up, and near the end, the best of the ones that didn't. I'll show the code before and after, and credit where each idea came from. Almost none of this is new. It comes from papers, and from engines like Embree and tinybvh. The work was finding which pieces pay off on a GPU, through WebGPU, in a browser."
+		},
+		{
+			"id": "why-1",
+			"section": "Why it matters",
+			"text": "I'm working on lighting quality in three.js, and nearly every technique that gets you there comes down to casting rays. Baking a lightmap fires hundreds of rays from every texel. Lumen-style surface cards and GIBS-style surfels update their lighting by tracing rays every frame. Real-time path tracing with ReSTIR reuses samples across pixels and frames, but each one still needs rays: a path to extend, and a shadow ray to check that it can see the light."
+		},
+		{
+			"id": "why-2",
+			"text": "Four very different techniques, one shared inner loop: trace a ray through a bounding volume hierarchy on the GPU. Double the speed of that loop and every one of them gets cheaper. You can spend the savings on more rays, more bounces, or a lower frame time."
+		},
+		{
+			"id": "terms-1",
+			"section": "The cost of a ray",
+			"text": "A few terms first. A BVH is a tree of boxes. Each box encloses everything under it, so if a ray misses the box, it can skip everything inside. The nodes at the bottom, the leaves, hold the actual triangles. three-mesh-bvh uses two levels: a top tree over objects and a bottom tree per mesh, so instances share geometry."
+		},
+		{
+			"id": "terms-2",
+			"text": "Testing a ray against a box is the slab test: work out where the ray crosses the two planes on each axis, and check whether those intervals overlap. The surface area heuristic is how good trees are built. The chance that a random ray hits a box is proportional to its surface area, so you split where the expected cost is lowest."
+		},
+		{
+			"id": "terms-3",
+			"cost": [],
+			"costCue": "Every idea in this video",
+			"text": "The cost of a ray is roughly: how many nodes you visit, times what each visit costs, plus how many triangles you test, times what each test costs, plus bookkeeping. Every idea in this video attacks one of those terms. I'll point at which one as we go."
+		},
+		{
+			"id": "before-1",
+			"section": "How it worked before",
+			"cost": [],
+			"text": "Here's where we started. The tree was binary. Each GPU node was 64 bytes and held the boxes of its two children as full floats, so both child tests happen the moment you load the parent. Every node of the tree got one of these records, leaves included."
+		},
+		{
+			"id": "before-2",
+			"text": "For rays, children were ordered by a guess. If the ray points in the positive direction on the axis the node was split on, go left first. Leaves held around ten triangles, each reached through an index buffer and then three separate vertex reads. And every time a triangle was closer, we wrote out the full hit: distance, normal, side, barycentric coordinates, indices. It's a clean, standard design, and it works. Now let's make each term of that cost model smaller."
+		},
+		{
+			"id": "wide-1",
+			"section": "Four-wide nodes",
+			"cost": [ "nodes" ],
+			"text": "First: fewer, fatter nodes. Instead of two children per node, we use four. The tree is about half as deep, so a ray takes about half as many steps from root to leaf, and each step tests four boxes at once. GPUs are good at doing four of the same thing at the same time. This is the multi-branching idea from Wald and colleagues in 2008, built for CPU SIMD. It maps just as well onto a GPU thread working with a vec4."
+		},
+		{
+			"id": "wide-2",
+			"text": "The interesting part is how you turn a binary tree into a four-wide one. You can't just merge every node with its grandchildren. Sometimes it's cheaper to pull one subtree up further and keep the other closed. I used the dynamic program from Ylitie and colleagues' compressed wide BVH paper. Walk the tree bottom-up, and for each node work out the cheapest way to share four slots between its two subtrees, where the cost is the surface area of the wide nodes you create. It's a few dozen lines, it's cached, and a refit packs into exactly the same shape."
+		},
+		{
+			"id": "wide-3",
+			"text": "One more change: leaves no longer get a node of their own. A leaf is just a child slot in its parent that says: triangles 120 to 123. That removes a whole level of node reads."
+		},
+		{
+			"id": "quant-1",
+			"section": "The quantized 64-byte node",
+			"cost": [ "node" ],
+			"text": "A four-wide node with full float boxes would need 96 bytes for the boxes alone. So the next trick is compression. Each node stores one origin and, per axis, a power-of-two step size. Each child's box is then just eight bits per side: 0 to 255 steps from the origin. When we quantize, we always round outward, so the stored box always contains the real one. You can get a false positive, a box that's slightly too big, but never a missed hit."
+		},
+		{
+			"id": "quant-2",
+			"text": "That gets four children into the same 64 bytes that used to hold two. And there are far fewer nodes: the node buffer shrank to a fifth of its size."
+		},
+		{
+			"id": "quant-3",
+			"text": "The layout matters too. It's stored per axis: one 32-bit word holds the minimum x of all four children. Unpack that word and you have a vec4, and the slab test for four boxes becomes a handful of vec4 operations. And we never convert the boxes back to floats. Because the step is a power of two, the distance to a quantized plane is just q times a rate, plus an offset, and both are worked out once per node."
+		},
+		{
+			"id": "sort-1",
+			"section": "Nearest first, with a sorting network",
+			"cost": [ "nodes", "book" ],
+			"text": "With four children, the order you visit them in matters more. Find a close hit early, and you can skip every box that's farther away. So we sort the children by distance, nearest first."
+		},
+		{
+			"id": "sort-2",
+			"text": "Sorting four floats on a GPU sounds expensive, but there's a neat trick. A positive float's bit pattern sorts the same way as the float itself. So we reinterpret each distance as an integer, overwrite the bottom two bits with which child it is, and run a five-comparison sorting network. No branches, no loops. Out come the children in order, each still carrying its index. Losing two bits of the mantissa doesn't change the order in any way that matters."
+		},
+		{
+			"id": "sort-3",
+			"text": "Then the stack. The old code pushed both children that were hit, then popped the nearer one straight back off. Now we push one word per node: the node's index, plus the slot numbers of the remaining children, already in order. We go straight into the nearest child. When we come back, we take the next one out of that word. Together, these first three ideas made ray queries 20 percent faster, with a node buffer a fifth of the size. Hold onto the sorting, though. I tried distance ordering once before, on the binary tree, and it didn't help. I'll come back to why in the graveyard."
+		},
+		{
+			"id": "branch-1",
+			"section": "A branchless node test",
+			"cost": [ "node" ],
+			"text": "The slab test divides by the ray direction. If the ray is exactly parallel to an axis, that's a divide by zero, and the old code had a special case to catch it: a branch inside the most executed function in the whole library. The fix is to clamp the reciprocal to plus or minus ten to the eighteenth, instead of infinity. Then a parallel axis just produces enormous distances. If the ray's origin is outside that slab, both distances have the same sign and the box is missed. If it's inside, they have opposite signs, and that axis doesn't limit anything. Same answer, no branch."
+		},
+		{
+			"id": "branch-2",
+			"text": "It isn't perfectly exact. A parallel ray that starts almost exactly on a child's boundary can miss that child. That's documented in the code, and the tests compare against a brute-force search. The second part is hoisting. The reciprocal direction used to be recomputed at every box test. Now it's computed once per ray, per object, and carried in a small traversal-ray struct."
+		},
+		{
+			"id": "leaves-1",
+			"section": "Cheaper leaves",
+			"cost": [ "tris", "tri" ],
+			"text": "Now the leaves. The old trees aimed for ten triangles per leaf. That made sense when every leaf cost a whole node. But leaves now live inside their parent's child slots, so a smaller leaf costs almost nothing extra. I went to four, and that was the biggest single step: 30 percent. Then I dropped the target to one, so the surface area heuristic alone decides when splitting stops being worth it. That was another 10 percent. It costs more nodes and a longer build, but the node buffer is still smaller than where we started."
+		},
+		{
+			"id": "leaves-2",
+			"text": "Next, how a triangle is read. The old path read three indices, then made three separate vertex reads from somewhere else in memory. There's a new option, inline triangles, which stores each triangle as one 48-byte record, in BVH order. That's the first vertex and the two edges already subtracted, with the three indices tucked into the spare fourth lanes. One contiguous read, and the edges the intersection test needs are already there. It costs 36 more bytes per triangle, so it's opt-in, and it makes ray queries another 15 percent faster."
+		},
+		{
+			"id": "leaves-3",
+			"text": "Last, the test itself. It used to check each way a triangle could be missed with its own branch. Now it's a form of the classic Möller–Trumbore test that computes everything and rejects with one combined condition. On a GPU, a branch per case costs more than the arithmetic it skips. That test is written once, as a WGSL snippet, and pasted straight into the leaf loops, so there's no function call per triangle."
+		},
+		{
+			"id": "deferred-1",
+			"section": "Deferred results",
+			"cost": [ "book" ],
+			"text": "Here's a simple one. Inside the loop, we only need enough to know whether the next triangle is closer. For a ray, that's the distance, two barycentric coordinates, the determinant, and which triangle in which object. Everything else, the normal, which side was hit, the vertex indices, can be worked out once, after the loop, from that triangle."
+		},
+		{
+			"id": "deferred-2",
+			"text": "The old code built the full result every time it found a closer hit, and transformed the normal back to world space every time it left an object. A ray through a dense mesh might find a dozen closer triangles before the last one. That's a dozen full results, eleven of them thrown away. This pattern comes from tinybvh's wide BVH kernel, which returns a distance and a primitive and lets the caller do the rest. It works the same for closest-point queries, where it was worth 30 percent on a million-triangle mesh."
+		},
+		{
+			"id": "closest-1",
+			"section": "Closest point in object space",
+			"cost": [ "nodes", "node" ],
+			"text": "Closest-point queries get every idea so far: the four-wide test, quantized boxes, nearest-first ordering, deferred results. There's one idea that's specific to them. The old code took each child box, transformed it into world space with the object's matrix, and measured the distance there. A rotated box becomes a bigger, looser box, so you visit nodes you didn't need to, and you pay for the transform at every node."
+		},
+		{
+			"id": "closest-2",
+			"text": "Embree does it the other way round, and so do we now. Move the query point into the object's space, once. But then distances are wrong if the object is scaled, because a unit in local space isn't a unit in world space. So we weight each axis's squared gap by the matching diagonal entry of the matrix's Gram matrix. That's exact for rotation, scaling and mirroring. Under shear the cross terms matter, so the weights are lowered to a guaranteed lower bound. You might visit a node you didn't need to, but you never skip one you did."
+		},
+		{
+			"id": "closest-3",
+			"text": "On the scene with 103 instances, closest-point queries got 50 percent faster."
+		},
+		{
+			"id": "grave-intro",
+			"section": "The graveyard",
+			"cost": [],
+			"diagram": "graveyard",
+			"text": "I tried more than twenty ideas. Here are the ones that didn't make it, because a failed experiment tells you something too."
+		},
+		{
+			"id": "grave-order",
+			"diagram": "graveyard",
+			"text": "Distance ordering on the binary tree. Sort the two children by actual distance instead of guessing from the split axis. It was 30 percent faster in one case, and slower in most of the others. With only two children, the guess is usually right, and the extra work isn't free. With four children and a branchless sort, the same idea became the sorting network."
+		},
+		{
+			"id": "grave-prune",
+			"diagram": "graveyard",
+			"text": "Pruning the stack by distance. Store each stack entry's distance, and drop entries that the closest hit has already passed, without reading their node. It was one and a half times faster on shadow rays in a tiny scene, and up to 25 percent slower everywhere else. The stack doubled in size. I tried it three more times on the wide tree. It removed 10 percent of the node visits, but almost none of the triangle tests, and it came out slower. Once children are sorted nearest first, stale entries are rare."
+		},
+		{
+			"id": "grave-eager",
+			"diagram": "graveyard",
+			"text": "Testing leaves eagerly. Test a leaf child's triangles the moment its parent is visited, instead of taking a loop step for it. There were fewer steps, but each step cost more, so rays were 5 percent slower. For closest point it was 15 percent slower."
+		},
+		{
+			"id": "grave-eight",
+			"diagram": "graveyard",
+			"text": "Eight-wide nodes. The full compressed wide BVH layout, as in tinybvh, with 80-byte nodes. At best it was 10 percent faster, at worst 20 percent slower. Four-wide won on instances and on camera rays."
+		},
+		{
+			"id": "grave-splits",
+			"diagram": "graveyard",
+			"text": "Spatial splits. Let a triangle appear in more than one leaf, so that leaf boxes overlap less. Hundreds of lines of code. On the benchmark scenes it was no faster, and build time doubled. On Sponza, though, shadow rays got 60 percent faster. So this one isn't dead. It's parked."
+		},
+		{
+			"id": "grave-tricks",
+			"diagram": "graveyard",
+			"text": "Closest-point leaf tricks. Test triangles in local space. Pick the closest feature with selects instead of branches. Reject triangles whose plane is already too far. And when taking a waiting child, read only its two words instead of the whole node. Each one was plausible. Each one landed within a couple of percent of zero."
+		},
+		{
+			"id": "grave-lesson",
+			"diagram": "graveyard",
+			"text": "The lesson I took from all this: on a GPU, more state per thread often costs more than the work it saves. And always measure on more than one scene, because a 50 percent win on one can be a 25 percent loss on the others."
+		},
+		{
+			"id": "results-1",
+			"section": "Results",
+			"cost": [ "nodes", "node", "tris", "tri", "book" ],
+			"text": "Put together, that's double the performance. Ray queries more than doubled, and closest-point queries are 70 percent faster. Every gain came from making one term of that cost model smaller: fewer nodes, cheaper nodes, fewer triangles, cheaper triangles, and less bookkeeping."
+		},
+		{
+			"id": "results-2",
+			"text": "All of this is up as pull requests on three-mesh-bvh, so anything built on it gets the speedup. For me, this is the base for the next pieces: the three.js lightmap baker, surfel-based global illumination, surface cards, and eventually ReSTIR path tracing in the browser. Each of those is mostly rays, and rays just got twice as fast."
+		},
+		{
+			"id": "results-3",
+			"pad": 2,
+			"text": "Links to the papers and tools I drew on are in the description. Thanks for watching."
+		}
+	]
+}
