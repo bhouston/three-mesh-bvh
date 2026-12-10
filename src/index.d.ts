@@ -40,6 +40,7 @@ export interface BVHOptions {
 	setBoundingBox?: boolean;
 	useSharedArrayBuffer?: boolean;
 	indirect?: boolean;
+	spatialSplits?: boolean;
 	verbose?: boolean;
 	onProgress?: ( progress: number ) => void;
 	range?: { start: number; count: number };
@@ -283,6 +284,7 @@ export class SerializedBVH {
 	roots: Array<ArrayBuffer>;
 	index: Int32Array | Uint32Array | Uint16Array | null;
 	indirectBuffer: Uint32Array | Uint16Array | null;
+	repeatedPrimitives?: boolean;
 
 }
 
