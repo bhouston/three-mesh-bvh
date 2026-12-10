@@ -24,6 +24,7 @@
     "test": "npm run build-silent && vitest run",
     "lint": "eslint . && tsc --noEmit",
     "benchmark": "npm run build-silent && node benchmark/run-benchmark.js",
+    "benchmark-webgpu": "rollup -c rollup-templating.config.js --silent && node benchmark/webgpu/run.js",
     "prepublishOnly": "rollup -c rollup-templating.config.js --environment RELEASE && rollup -c"
   },
   "files": [
@@ -91,6 +92,7 @@
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.48.1",
     "vite": "^8.0.16",
-    "vitest": "^4.0.14"
+    "vitest": "^4.0.14",
+    "yargs": "^17.7.3"
   }
 }

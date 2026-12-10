@@ -2,7 +2,7 @@
 import { float, uint, vec3 } from 'three/tsl';
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct } from '../tsl/structs.js';
-import { rayNodeDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeDistance, rayTriangleDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastFirstHit` shapecast function: traverses the BVH front to back and returns the
@@ -23,6 +23,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 	// these alone and the result is derived from them once the traversal is complete: the rays of a
 	// group reach their hits and leave their objects at different steps, so what is done there is
 	// done once per ray rather than once per group.
+	const variant = globalThis.BVH_VARIANT || 'base';
 	const closest = float().toVar( 'bvh_closestDist' );
 	const closestHit = vec3().toVar( 'bvh_closestHit' );
 	const closestTriangle = uint().toVar( 'bvh_closestTriangle' );
@@ -60,6 +61,28 @@ export function getRaycastFirstHitFn( bvhData ) {
 					let edge2 = tri[ 1 ];
 					let a = tri[ 2 ];
 					` }
+					${ variant === 'fncall' ? wgslTagCode/* wgsl */`
+					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, edge1, edge2, a );
+					let dist = hit.x * ray.distScale;
+					if ( hit.w != 0.0 && hit.x >= 0.0 && dist < ${ closest } ) {
+
+						${ closest } = dist;
+						${ closestHit } = hit.yzw;
+						${ closestTriangle } = ti;
+						didHit = true;
+
+					}
+					` : variant === 'minimal' ? wgslTagCode/* wgsl */`
+					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
+					let dist = t * ray.distScale;
+					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && dist < ${ closest } ) {
+
+						${ closest } = dist;
+						${ closestTriangle } = ti;
+						didHit = true;
+
+					}
+					` : wgslTagCode/* wgsl */`
 					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
 					let dist = t * ray.distScale;
 					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && dist < ${ closest } ) {
@@ -70,6 +93,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 						didHit = true;
 
 					}
+					` }
 
 				}
 
@@ -113,8 +137,19 @@ export function getRaycastFirstHitFn( bvhData ) {
 			let objectIndex = ${ closestObject };
 			let object = ${ objects }[ objectIndex ];
 			let ti = ${ closestTriangle };
-			let uvd = ${ closestHit };
 			let tri = ${ getTriangle }( ti, object.indexOffset, object.attributesOffset );
+			${ variant === 'minimal' ? wgslTagCode/* wgsl */`
+			let localOrigin = ( object.inverseMatrixWorld * vec4f( ray.origin, 1.0 ) ).xyz;
+			let scaledDirection = ( object.inverseMatrixWorld * vec4f( ray.direction, 0.0 ) ).xyz;
+			let localDirection = scaledDirection / length( scaledDirection );
+			let edge1 = tri[ 0 ];
+			let edge2 = tri[ 1 ];
+			let a = tri[ 2 ];
+			${ rayTriangleTest( 'localOrigin', 'localDirection' ) }
+			let uvd = vec3f( u, v, det );
+			` : wgslTagCode/* wgsl */`
+			let uvd = ${ closestHit };
+			` }
 			result.didHit = true;
 			result.dist = ${ closest };
 			result.side = sign( uvd.z );
