@@ -1,7 +1,8 @@
-// How a triangle is read. Before: three indices, then three vertices from three other places.
+// How a triangle is read. Before: three indices, then three vertices from three other places, which wait for them.
 // With inlineTriangles: one record of 48 bytes, in the order of the leaves, with the edges already subtracted.
 
 import { C, SAFE, arrow, circle, group, line, polygon, rect, strip } from '../shared/draw.js';
+import { thread } from './_gpu.js';
 import { badge, text } from './_leaves.js';
 
 export default function ( d ) {
@@ -41,6 +42,29 @@ export default function ( d ) {
 		group( 'old-indices', indices.marked ),
 		group( 'old-jumps', [ 0, 1, 2 ].map( ( j ) => arrow( indices.at( 11 + j ), IY + 50, vertices.at( [ 2, 17, 9 ][ j ] ), VY - 6, { stroke: C.warn, sw: 3.5 } ) ).map( ( svg ) => group( null, svg, { cls: 'jump' } ) ) ),
 		group( 'old-vertices', vertices.marked ),
+	] ) );
+
+	// the thread that reads it: the read of the vertices depends on the read of the indices, so it waits twice
+
+	const DY = 700, dep = thread( X, DY, 64, 2, 60, ( W - 180 ) / 2, { id: 'dep', label: [ 'wait for the indices', 'wait for the vertices' ] } );
+
+	d.add( group( 'dep-all', [
+		text( SAFE.x, DY + 42, 'one thread', { size: 28, fill: C.dim } ),
+		dep.svg,
+		text( X, DY + 128, [[ 'Dependent reads', C.sun ], ': no vertex without its index' ], { id: 'dep-note', size: 30, weight: 700 } ),
+	] ) );
+
+	// and the two ways side by side, small: two waits, and one
+
+	const SX = 1300, was = thread( SX, 812, 30, 2, 24, 120, { id: 'was' } ), now = thread( SX, 854, 30, 1, 24, 120, { id: 'now' } );
+
+	d.add( group( 'waits', [
+		text( SX - 20, 835, 'before', { size: 24, fill: C.dim, anchor: 'end' } ),
+		was.svg,
+		text( SX + was.w + 20, 835, 'waits twice', { size: 24, weight: 700, fill: C.warn } ),
+		text( SX - 20, 877, 'inline', { size: 24, fill: C.dim, anchor: 'end' } ),
+		now.svg,
+		text( SX + now.w + 20, 877, 'waits once', { size: 24, weight: 700, fill: C.good } ),
 	] ) );
 
 	// ---- after: the record, to scale
@@ -130,6 +154,17 @@ export default function ( d ) {
 	tl.show( '#old-jumps .jump', d.cue( 'three separate vertex reads' ), { stagger: 0.3 } );
 	tl.show( '#old-vertices .mark', d.cue( 'three separate vertex reads', 0.25 ), { stagger: 0.3, scale: 0.5 } );
 
+	const chain = d.cue( 'Those are dependent', - 0.1 );
+
+	tl.show( '#dep-all', chain, { y: 14 } );
+	tl.show( '#dep-work0', chain + 0.1, { scale: 0.5 } );
+	tl.show( '#dep-wait0', chain + 0.3 );
+	tl.show( '#dep-note', d.cue( 'dependent reads again', 0.2 ), { x: - 16 } );
+	tl.show( '#dep-work1', d.cue( 'the vertices can\'t', - 0.2 ), { scale: 0.5 } );
+	tl.show( '#dep-wait1', d.cue( 'the vertices can\'t' ) );
+	tl.show( '#dep-work2', d.cue( 'until the indices arrive', 0.6 ), { scale: 0.5 } );
+	tl.hide( '#dep-all', d.cue( 'a new option', - 0.8 ) );
+
 	tl.to( '#old', { y: 0, opacity: 0.45, duration: 0.7, ease: 'power2.inOut' }, d.cue( 'a new option', - 0.5 ) );
 	tl.show( '#new-head', d.cue( 'inline triangles' ), { x: - 24 } );
 	tl.set( '#new-cost', { opacity: 0 }, 0 );
@@ -145,6 +180,7 @@ export default function ( d ) {
 
 	tl.show( '#one-read', d.cue( 'One contiguous read' ) );
 	tl.to( '#new-cost', { opacity: 1, duration: 0.3 }, d.cue( 'One contiguous read' ) );
+	tl.show( '#waits', d.cue( 'One contiguous read', 0.4 ), { y: 12 } );
 	tl.pulse( '#rec-f0, #rec-f2', d.cue( 'already there', - 0.4 ), { amount: 1.05 } );
 
 	tl.show( '#bytes', d.cue( '36 more bytes' ), { y: 14 } );

@@ -1,7 +1,8 @@
 // The ray and triangle test. Before: a return for each way to miss. After: everything is computed and one
-// condition rejects, and the source is pasted into the leaf loops instead of being called.
+// condition rejects. In a warp a thread that leaves early only waits for the others.
 
-import { C, SAFE, code, group, line, panel, rect } from '../shared/draw.js';
+import { C, SAFE, code, group, rect } from '../shared/draw.js';
+import { warp } from './_gpu.js';
 import { text } from './_leaves.js';
 
 export default function ( d ) {
@@ -53,27 +54,22 @@ export default function ( d ) {
 	d.add( rect( RX + 10, after.lineY( 8 ) - 2, RW - 20, after.lineH * 2, { id: 'one', fill: C.good, 'fill-opacity': 0.16, stroke: C.good, sw: 2, rx: 6 } ) );
 	d.add( text( RX, 212, '1 condition', { id: 'new-head', size: 40, weight: 900, fill: C.good } ) );
 	d.add( text( RX + RW - 28, PY + 44, 'Möller & Trumbore, 1997', { id: 'credit', size: 24, fill: C.dim, anchor: 'end' } ) );
-	d.add( rect( RX - 5, PY - 5, RW + 10, after.h + 10, { id: 'snippet', stroke: C.sun, sw: 4, rx: 18 } ) );
 
-	// the leaf loops that the source is pasted into
+	// what an early exit buys in a warp: the thread that leaves waits for the others. With one test nobody waits.
 
-	const LY = 736, PW = 500, PX = [ SAFE.right - PW * 2 - 36, SAFE.right - PW ];
+	const EXIT = [ 4, 1, 4, 2, 1, 4, 3, 1, 4, 2, 4, 1, 3, 4, 1, 2 ]; // the branch at which a thread leaves; 4 is a hit
+	const GY = 778, GW = 470, GH = 100;
 
-	[ 'first hit', 'any hit' ].forEach( ( name, i ) => d.add( group( `loop${ i }`, [
-		panel( PX[ i ], LY, PW, 150 ),
-		text( PX[ i ] + 24, LY + 40, 'for each triangle of the leaf {', { size: 22, mono: true, fill: C.dim } ),
-		text( PX[ i ] + 24, LY + 132, '}', { size: 22, mono: true, fill: C.dim } ),
-		text( PX[ i ] + PW - 24, LY + 132, name, { size: 24, weight: 700, anchor: 'end' } ),
-		group( `paste${ i }`, [
-			rect( PX[ i ] + 56, LY + 56, PW - 112, 46, { fill: C.sun, 'fill-opacity': 0.2, stroke: C.sun, sw: 2.5, rx: 8 } ),
-			text( PX[ i ] + PW / 2, LY + 88, 'the test, pasted in', { size: 24, weight: 700, fill: C.sun, anchor: 'middle' } ),
-		] ),
-	] ) ) );
+	d.add( group( 'early', [
+		warp( SAFE.x + 10, GY, GW, GH, { id: 'exits', idle: ( lane, step ) => step >= EXIT[ lane ] } ),
+		text( SAFE.x + GW + 50, GY + 44, 'leave early,', { size: 30, weight: 700, fill: C.warn } ),
+		text( SAFE.x + GW + 50, GY + 84, 'wait anyway', { size: 30, weight: 700, fill: C.warn } ),
+	] ) );
 
-	d.add( group( 'call', [
-		text( SAFE.x, LY + 62, 'intersectRayTriangle( … )', { size: 28, mono: true, fill: C.warn } ),
-		line( SAFE.x - 6, LY + 53, SAFE.x + 25 * 28 * 0.6 + 6, LY + 53, { stroke: C.warn, sw: 2.5 } ),
-		text( SAFE.x, LY + 112, 'no call per triangle', { size: 28, fill: C.dim } ),
+	d.add( group( 'together', [
+		warp( RX + 10, GY, GW, GH, { id: 'all' } ),
+		text( RX + GW + 50, GY + 44, 'one test,', { size: 30, weight: 700, fill: C.good } ),
+		text( RX + GW + 50, GY + 84, 'nobody waits', { size: 30, weight: 700, fill: C.good } ),
 	] ) );
 
 	// the story
@@ -89,12 +85,11 @@ export default function ( d ) {
 	tl.show( '#one', d.cue( 'one combined condition' ) );
 	tl.show( '#new-head', d.cue( 'one combined condition', 0.2 ), { x: - 20 } );
 
-	tl.pulse( '#returns .ret', d.cue( 'a branch per case' ), { amount: 1.02 } );
-
-	tl.to( '#old, #old-head', { opacity: 0.45, duration: 0.4 }, d.cue( 'That test is written once' ) );
-	tl.show( '#snippet', d.cue( 'written once' ) );
-	tl.show( '#loop0, #loop1', d.cue( 'pasted straight', - 0.3 ), { stagger: 0.15, y: 16 } );
-	tl.show( '#paste0, #paste1', d.cue( 'pasted straight', 0.1 ), { stagger: 0.3, y: - 120, duration: 0.6 } );
-	tl.show( '#call', d.cue( 'no function call' ), { x: - 20 } );
+	tl.pulse( '#returns .ret', d.cue( 'leaves early' ), { amount: 1.02 } );
+	tl.show( '#early', d.cue( 'A thread that leaves early', - 0.1 ), { y: 16 } );
+	tl.show( '#exits-grid .step', d.cue( 'A thread that leaves early', 0.1 ), { stagger: 0.3, duration: 0.25 } );
+	tl.pulse( '#exits-grid .idle', d.cue( 'It just waits', 0.2 ), { amount: 1.2 } );
+	tl.show( '#together', d.cue( 'so the early exits', - 0.2 ), { y: 16 } );
+	tl.show( '#all-grid .step', d.cue( 'so the early exits' ), { stagger: 0.15, duration: 0.2 } );
 
 }

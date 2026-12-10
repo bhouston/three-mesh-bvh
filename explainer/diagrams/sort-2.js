@@ -3,6 +3,8 @@
 
 import { build, collapse, hitBox, makeScene, ray } from '../shared/bvh2d.js';
 import { C, SAFE, circle, group, line, rect } from '../shared/draw.js';
+import { warp } from './_gpu.js';
+import { badge } from './_leaves.js';
 import { floatBits, text } from './_node.js';
 
 export default function ( d ) {
@@ -95,8 +97,16 @@ export default function ( d ) {
 
 	d.add( group( 'free', [
 		text( X0, 846, 'no branches', { cls: 'f0', size: 34, weight: 700, fill: C.good } ),
-		text( X0 + 250, 846, 'no loops', { cls: 'f1', size: 34, weight: 700, fill: C.good } ),
+		text( X0 + 234, 846, 'no loops', { cls: 'f1', size: 34, weight: 700, fill: C.good } ),
 	] ) );
+	// what a network costs at each width, and the warp that runs this one: the same comparisons in every thread
+	d.add( group( 'widths', [
+		text( SAFE.x, 822, 'comparisons to sort', { size: 26, fill: C.dim } ),
+		badge( SAFE.x, 834, '19', 'for 8 children', { id: 'cmp8', fill: C.warn, size: 36, h: 54 } ),
+		badge( SAFE.x + 350, 834, '5', 'for 4 children', { id: 'cmp4', size: 36, h: 54 } ),
+	] ) );
+	d.add( warp( 1470, 798, 344, 80, { id: 'warp', side: true, count: 12, steps: 5, gap: 4 } ) );
+
 	d.add( text( END, WIRE[ 0 ] - 48, 'nearest', { id: 'nearest', size: 26, weight: 700, anchor: 'middle', fill: C.good } ) );
 
 	// the timeline
@@ -144,6 +154,13 @@ export default function ( d ) {
 	tl.to( '#tokens .token', { x: END - START, duration: unit * 0.5, ease: 'power1.inOut' }, run + 0.5 + STAGES.length * unit );
 
 	if ( on.some( ( token, wire ) => wire > 0 && keys[ on[ wire - 1 ] ] > keys[ token ] ) ) throw new Error( 'sort-2: the network did not sort.' );
+
+	tl.show( '#widths', d.cue( 'With eight children', - 0.2 ) );
+	tl.show( '#cmp8', d.cue( 'nineteen comparisons', - 0.2 ), { x: - 16 } );
+	tl.show( '#cmp4', d.cue( 'With four', 0.1 ), { x: - 16 } );
+	tl.show( '#warp', d.cue( 'every thread in the warp', - 0.1 ), { x: 16 } );
+	tl.show( '#warp-grid .step', d.cue( 'the same five comparisons', - 0.2 ), { stagger: 0.18, duration: 0.2 } );
+	tl.pulse( '#network .compare', d.cue( 'the same five comparisons' ), { amount: 1.2 } );
 
 	tl.show( '#free .f0', d.cue( 'No branches' ), { y: 12 } );
 	tl.show( '#free .f1', d.cue( 'no loops' ), { y: 12 } );

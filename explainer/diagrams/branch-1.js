@@ -2,6 +2,7 @@
 // to ±1e18 instead, and the two slab distances then give the answer of the special case by themselves.
 
 import { C, arrow, circle, code, group, line, rect } from '../shared/draw.js';
+import { key, warp } from './_gpu.js';
 import { badge, text } from './_leaves.js';
 
 export default function ( d ) {
@@ -102,6 +103,16 @@ export default function ( d ) {
 
 	d.add( badge( R + 30, 806, '0', 'branches in the box test', { id: 'badge' } ) );
 
+	// what the branch costs a warp: the few threads with a parallel ray take it, and the others wait for them
+
+	const FEW = [ 3, 9, 12 ];
+
+	d.add( group( 'waits', [
+		warp( R + 20, 560, RR - R - 30, 180, { id: 'warp', idle: ( lane, step ) => step === 2 && ! FEW.includes( lane ) } ),
+		key( RR - 330, 534, C.good, 'working' ), key( RR - 150, 534, C.warn, 'waiting', { idle: true } ),
+		text( R + 10, 800, 'a few branch, the rest wait', { size: 30, weight: 700, fill: C.warn } ),
+	] ) );
+
 	// the story
 
 	tl.show( '#formula', 0.3, { x: - 24 } );
@@ -117,6 +128,11 @@ export default function ( d ) {
 	tl.show( '#before', d.cue( 'the old code had' ), { y: 16 } );
 	tl.show( '#before-branch', d.cue( 'a special case' ) );
 	tl.show( '#before-tag', d.cue( 'a branch inside' ), { x: 24 } );
+
+	tl.show( '#waits', d.cue( 'And when only a few', - 0.1 ), { y: 16 } );
+	tl.show( '#warp-grid .step', d.cue( 'And when only a few', 0.1 ), { stagger: 0.3, duration: 0.25 } );
+	tl.pulse( '#warp-grid .idle', d.cue( 'waits for them' ), { amount: 1.2 } );
+	tl.hide( '#waits', d.cue( 'enormous distances', - 0.5 ) );
 
 	tl.to( '#before-all', { opacity: 0.4, duration: 0.4 }, d.cue( 'The fix is' ) );
 	tl.show( '#after', d.cue( 'The fix is' ), { y: 16 } );

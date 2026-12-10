@@ -54,6 +54,16 @@
 			"text": "The cost of a ray is roughly: how many nodes you visit, times what each visit costs, plus how many triangles you test, times what each test costs, plus bookkeeping. Every idea in this video attacks one of those terms. I'll point at which one as we go."
 		},
 		{
+			"id": "gpu-1",
+			"section": "What a GPU wants",
+			"cost": [],
+			"text": "One more thing before the code: how a GPU actually runs this. Every ray gets its own thread, but threads don't run alone. They run in groups of a few dozen, called warps, and a warp executes one instruction at a time, for all of its threads together. If half the threads take a branch and half don't, the warp runs both sides, and each half waits while the other works. So a loop where every thread does the same thing at each step is fast, and a loop full of special cases is slow."
+		},
+		{
+			"id": "gpu-2",
+			"text": "Memory is the other half. Stepping from a node to its child is a read that depends on the read before it, so the thread can't do anything useful until that node arrives. And memory arrives a cache line at a time, so a record that fits inside one line costs one fetch. So there are three rules. Keep every thread doing the same work. Make as few dependent reads as you can. And fit each read into one cache line. Most of what follows is one of those three rules."
+		},
+		{
 			"id": "before-1",
 			"section": "How it worked before",
 			"cost": [],
@@ -66,8 +76,10 @@
 		{
 			"id": "wide-1",
 			"section": "Four-wide nodes",
-			"cost": [ "nodes" ],
-			"text": "First: fewer, fatter nodes. Instead of two children per node, we use four. The tree is about half as deep, so a ray takes about half as many steps from root to leaf, and each step tests four boxes at once. GPUs are good at doing four of the same thing at the same time. This is the multi-branching idea from Wald and colleagues in 2008, built for CPU SIMD. It maps just as well onto a GPU thread working with a vec4."
+			"cost": [
+				"nodes"
+			],
+			"text": "First: fewer, fatter nodes. Instead of two children per node, we use four. The tree is about half as deep, so a ray takes about half as many steps from root to leaf, and each step tests four boxes at once. Every one of those steps is a dependent read, so half the steps means half the stalls. GPUs are good at doing four of the same thing at the same time. This is the multi-branching idea from Wald and colleagues in 2008, built for CPU SIMD. It maps just as well onto a GPU thread working with a vec4."
 		},
 		{
 			"id": "wide-2",
@@ -75,17 +87,19 @@
 		},
 		{
 			"id": "wide-3",
-			"text": "One more change: leaves no longer get a node of their own. A leaf is just a child slot in its parent that says: triangles 120 to 123. That removes a whole level of node reads."
+			"text": "One more change: leaves no longer get a node of their own. A leaf is just a child slot in its parent that says: triangles 120 to 123. That removes a whole level of dependent reads."
 		},
 		{
 			"id": "quant-1",
 			"section": "The quantized 64-byte node",
-			"cost": [ "node" ],
-			"text": "A four-wide node with full float boxes would need 96 bytes for the boxes alone. So the next trick is compression. Each node stores one origin and, per axis, a power-of-two step size. Each child's box is then just eight bits per side: 0 to 255 steps from the origin. When we quantize, we always round outward, so the stored box always contains the real one. You can get a false positive, a box that's slightly too big, but never a missed hit."
+			"cost": [
+				"node"
+			],
+			"text": "A four-wide node with full float boxes would need 96 bytes for the boxes alone. So the next trick is compression. This is the trade at the heart of the Ylitie paper: a GPU has arithmetic to spare, and memory is what it waits on. So spend a little computation to move less memory, and more of the tree stays in the cache. Each node stores one origin and, per axis, a power-of-two step size. Each child's box is then just eight bits per side: 0 to 255 steps from the origin. When we quantize, we always round outward, so the stored box always contains the real one. You can get a false positive, a box that's slightly too big, but never a missed hit."
 		},
 		{
 			"id": "quant-2",
-			"text": "That gets four children into the same 64 bytes that used to hold two. And there are far fewer nodes: the node buffer shrank to a fifth of its size."
+			"text": "That gets four children into the same 64 bytes that used to hold two. That size matters: a 64-byte node sits inside one cache line, so the whole node still arrives in a single fetch. And there are far fewer nodes: the node buffer shrank to a fifth of its size."
 		},
 		{
 			"id": "quant-3",
@@ -94,12 +108,15 @@
 		{
 			"id": "sort-1",
 			"section": "Nearest first, with a sorting network",
-			"cost": [ "nodes", "book" ],
+			"cost": [
+				"nodes",
+				"book"
+			],
 			"text": "With four children, the order you visit them in matters more. Find a close hit early, and you can skip every box that's farther away. So we sort the children by distance, nearest first."
 		},
 		{
 			"id": "sort-2",
-			"text": "Sorting four floats on a GPU sounds expensive, but there's a neat trick. A positive float's bit pattern sorts the same way as the float itself. So we reinterpret each distance as an integer, overwrite the bottom two bits with which child it is, and run a five-comparison sorting network. No branches, no loops. Out come the children in order, each still carrying its index. Losing two bits of the mantissa doesn't change the order in any way that matters."
+			"text": "Sorting four floats on a GPU sounds expensive, but there's a neat trick. A positive float's bit pattern sorts the same way as the float itself. So we reinterpret each distance as an integer, overwrite the bottom two bits with which child it is, and run a five-comparison sorting network. With eight children that would take nineteen comparisons, which is why the paper avoids sorting. With four, it's cheap. No branches, no loops: every thread in the warp runs the same five comparisons, whatever its distances are. Out come the children in order, each still carrying its index. Losing two bits of the mantissa doesn't change the order in any way that matters."
 		},
 		{
 			"id": "sort-3",
@@ -108,41 +125,51 @@
 		{
 			"id": "branch-1",
 			"section": "A branchless node test",
-			"cost": [ "node" ],
-			"text": "The slab test divides by the ray direction. If the ray is exactly parallel to an axis, that's a divide by zero, and the old code had a special case to catch it: a branch inside the most executed function in the whole library. The fix is to clamp the reciprocal to plus or minus ten to the eighteenth, instead of infinity. Then a parallel axis just produces enormous distances. If the ray's origin is outside that slab, both distances have the same sign and the box is missed. If it's inside, they have opposite signs, and that axis doesn't limit anything. Same answer, no branch."
+			"cost": [
+				"node"
+			],
+			"text": "The slab test divides by the ray direction. If the ray is exactly parallel to an axis, that's a divide by zero, and the old code had a special case to catch it: a branch inside the most executed function in the whole library. And when only a few threads take a branch, the rest of their warp waits for them. The fix is to clamp the reciprocal to plus or minus ten to the eighteenth, instead of infinity. Then a parallel axis just produces enormous distances. If the ray's origin is outside that slab, both distances have the same sign and the box is missed. If it's inside, they have opposite signs, and that axis doesn't limit anything. Same answer, no branch."
 		},
 		{
 			"id": "branch-2",
-			"text": "It isn't perfectly exact. A parallel ray that starts almost exactly on a child's boundary can miss that child. That's documented in the code, and the tests compare against a brute-force search. The second part is hoisting. The reciprocal direction used to be recomputed at every box test. Now it's computed once per ray, per object, and carried in a small traversal-ray struct."
+			"text": "The second part is hoisting. The reciprocal direction used to be recomputed at every box test. Now it's computed once per ray, per object, and carried in a small traversal-ray struct."
 		},
 		{
 			"id": "leaves-1",
 			"section": "Cheaper leaves",
-			"cost": [ "tris", "tri" ],
+			"cost": [
+				"tris",
+				"tri"
+			],
 			"text": "Now the leaves. The old trees aimed for ten triangles per leaf. That made sense when every leaf cost a whole node. But leaves now live inside their parent's child slots, so a smaller leaf costs almost nothing extra. I went to four, and that was the biggest single step: 30 percent. Then I dropped the target to one, so the surface area heuristic alone decides when splitting stops being worth it. That was another 10 percent. It costs more nodes and a longer build, but the node buffer is still smaller than where we started."
 		},
 		{
 			"id": "leaves-2",
-			"text": "Next, how a triangle is read. The old path read three indices, then made three separate vertex reads from somewhere else in memory. There's a new option, inline triangles, which stores each triangle as one 48-byte record, in BVH order. That's the first vertex and the two edges already subtracted, with the three indices tucked into the spare fourth lanes. One contiguous read, and the edges the intersection test needs are already there. It costs 36 more bytes per triangle, so it's opt-in, and it makes ray queries another 15 percent faster."
+			"text": "Next, how a triangle is read. The old path read three indices, then made three separate vertex reads from somewhere else in memory. Those are dependent reads again: the vertices can't be fetched until the indices arrive. There's a new option, inline triangles, which stores each triangle as one 48-byte record, in BVH order. That's the first vertex and the two edges already subtracted, with the three indices tucked into the spare fourth lanes. One contiguous read, and the edges the intersection test needs are already there. It costs 36 more bytes per triangle, so it's opt-in, and it makes ray queries another 15 percent faster."
 		},
 		{
 			"id": "leaves-3",
-			"text": "Last, the test itself. It used to check each way a triangle could be missed with its own branch. Now it's a form of the classic Möller–Trumbore test that computes everything and rejects with one combined condition. On a GPU, a branch per case costs more than the arithmetic it skips. That test is written once, as a WGSL snippet, and pasted straight into the leaf loops, so there's no function call per triangle."
+			"text": "Last, the test itself. It used to check each way a triangle could be missed with its own branch. Now it's a form of the classic Möller–Trumbore test that computes everything and rejects with one combined condition. A thread that leaves early doesn't get ahead. It just waits for the rest of its warp, so the early exits buy nothing."
 		},
 		{
 			"id": "deferred-1",
 			"section": "Deferred results",
-			"cost": [ "book" ],
+			"cost": [
+				"book"
+			],
 			"text": "Here's a simple one. Inside the loop, we only need enough to know whether the next triangle is closer. For a ray, that's the distance, two barycentric coordinates, the determinant, and which triangle in which object. Everything else, the normal, which side was hit, the vertex indices, can be worked out once, after the loop, from that triangle."
 		},
 		{
 			"id": "deferred-2",
-			"text": "The old code built the full result every time it found a closer hit, and transformed the normal back to world space every time it left an object. A ray through a dense mesh might find a dozen closer triangles before the last one. That's a dozen full results, eleven of them thrown away. This pattern comes from tinybvh's wide BVH kernel, which returns a distance and a primitive and lets the caller do the rest. It works the same for closest-point queries, where it was worth 30 percent on a million-triangle mesh."
+			"text": "The old code built the full result every time it found a closer hit, and transformed the normal back to world space every time it left an object. A ray through a dense mesh might find a dozen closer triangles before the last one. That's a dozen full results, eleven of them thrown away. And while one thread builds a result, the rest of its warp waits. This pattern comes from tinybvh's wide BVH kernel, which returns a distance and a primitive and lets the caller do the rest. It works the same for closest-point queries, where it was worth 30 percent on a million-triangle mesh."
 		},
 		{
 			"id": "closest-1",
 			"section": "Closest point in object space",
-			"cost": [ "nodes", "node" ],
+			"cost": [
+				"nodes",
+				"node"
+			],
 			"text": "Closest-point queries get every idea so far: the four-wide test, quantized boxes, nearest-first ordering, deferred results. There's one idea that's specific to them. The old code took each child box, transformed it into world space with the object's matrix, and measured the distance there. A rotated box becomes a bigger, looser box, so you visit nodes you didn't need to, and you pay for the transform at every node."
 		},
 		{
@@ -198,7 +225,13 @@
 		{
 			"id": "results-1",
 			"section": "Results",
-			"cost": [ "nodes", "node", "tris", "tri", "book" ],
+			"cost": [
+				"nodes",
+				"node",
+				"tris",
+				"tri",
+				"book"
+			],
 			"text": "Put together, that's double the performance. Ray queries more than doubled, and closest-point queries are 70 percent faster. Every gain came from making one term of that cost model smaller: fewer nodes, cheaper nodes, fewer triangles, cheaper triangles, and less bookkeeping."
 		},
 		{

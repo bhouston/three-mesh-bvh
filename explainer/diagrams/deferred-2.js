@@ -3,6 +3,7 @@
 
 import { build, pointAt, random, ray, traceBinary, triangle, view } from '../shared/bvh2d.js';
 import { C, SAFE, circle, group, line, panel, rect } from '../shared/draw.js';
+import { warp } from './_gpu.js';
 import { badge, text } from './_leaves.js';
 
 // A dense mesh in section: thin triangles standing in layers, as the sheets of a mesh do where a ray crosses them.
@@ -96,6 +97,12 @@ export default function ( d ) {
 	d.add( text( SAFE.x, 852, [ 'the pattern of ', [ 'tinybvh', C.sun ], '\'s wide kernel  ·  Jacco Bikker' ], { id: 'credit', size: 30, fill: C.dim } ) );
 	d.add( badge( RX, 806, '+30%', 'closest point queries', { id: 'worth' } ) );
 
+	// what a result costs the warp: one thread writes it, and the others wait for that thread
+	d.add( group( 'stall', [
+		warp( SAFE.x + 150, 808, 560, 70, { id: 'warp', side: true, steps: 3, idle: ( lane, step ) => step === 1 && lane !== 5 } ),
+		text( SAFE.x + 750, 853, 'one builds, the rest wait', { size: 28, weight: 700, fill: C.warn } ),
+	] ) );
+
 	// the story
 
 	tl.show( '#scene', 0.2 );
@@ -151,6 +158,11 @@ export default function ( d ) {
 	tl.show( '#wasted', d.cue( 'eleven of them' ), { x: 20 } );
 	tl.to( Array.from( { length: written - 1 }, ( _, i ) => `#old-card${ i } .cross` ).join( ', ' ), { opacity: 1, duration: 0.2, stagger: 0.05 }, d.cue( 'eleven of them' ) );
 	tl.to( Array.from( { length: written - 1 }, ( _, i ) => `#old-card${ i } .face` ).join( ', ' ), { opacity: 0.35, duration: 0.2, stagger: 0.05 }, d.cue( 'eleven of them' ) );
+
+	tl.show( '#stall', d.cue( 'And while one thread', - 0.1 ), { y: 12 } );
+	tl.show( '#warp-grid .step', d.cue( 'And while one thread', 0.1 ), { stagger: 0.3, duration: 0.25 } );
+	tl.pulse( '#warp-grid .idle', d.cue( 'the rest of its warp', 0.2 ), { amount: 1.2 } );
+	tl.hide( '#stall', d.cue( 'This pattern', - 0.3 ) );
 
 	tl.show( '#credit', d.cue( 'tinybvh' ), { y: 12 } );
 	tl.pulse( '#kept', d.cue( 'a distance and a primitive' ), { amount: 1.08 } );

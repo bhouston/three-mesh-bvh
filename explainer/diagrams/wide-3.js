@@ -39,7 +39,7 @@ export default function ( d ) {
 
 	d.add( group( 'gone', [
 		rect( SAFE.x, NY - 10, LW, NH + 20, { stroke: C.good, sw: 3, rx: 14, dash: '14 12', fill: C.ground, 'fill-opacity': 0.55 } ),
-		text( ( slotMid( 1 ) + slotMid( 2 ) ) / 2, NY + NH / 2 + 12, 'one level less', { size: 34, weight: 900, fill: C.good, anchor: 'middle' } ),
+		text( ( slotMid( 1 ) + slotMid( 2 ) ) / 2, NY + NH / 2 + 12, 'one dependent read less', { size: 34, weight: 900, fill: C.good, anchor: 'middle' } ),
 	] ) );
 
 	d.add( group( 'node', kids.map( ( leaf, j ) => group( undefined, [

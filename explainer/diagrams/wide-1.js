@@ -49,6 +49,21 @@ export default function ( d ) {
 		before.steps.map( ( step, i ) => small( at2.get( step.node ?? step.leaf ).x, at2.get( step.node ?? step.leaf ).y, step.node ?? step.leaf, { id: `b${ i }`, fill: step.kind === 'node' ? C.sun : C.bounce, stroke: C.ink } ) ),
 	] ) );
 
+	// under the binary tree: a step is a read that the next one waits for, so there is a stall for each
+
+	const stalls = ( y, words, count, fill ) => [
+		text( SAFE.x, y + 27, words, { size: 26, weight: 700 } ),
+		group( undefined, Array.from( { length: count }, ( _, i ) => rect( SAFE.x + 200 + i * 50, y, 42, 36, { cls: 'stall', fill, 'fill-opacity': 0.3, stroke: fill, sw: 2.5, rx: 5 } ) ) ),
+	];
+
+	d.add( group( 'stalls', [
+		group( 'stalls-two', stalls( 800, 'Two children', binarySteps, C.warn ) ),
+		group( 'stalls-four', [
+			stalls( 850, 'Four children', after.nodes, C.good ),
+			text( SAFE.x + 200 + after.nodes * 50 + 16, 877, 'half the stalls', { id: 'half', size: 28, weight: 900, fill: C.good } ),
+		] ),
+	] ) );
+
 	// ---- right: the same tree again, which collapses. Where each node of it goes: a node that stays a node and
 	// a leaf move to their place in the wide tree, and the others move into the wide node that takes them in.
 
@@ -178,13 +193,27 @@ export default function ( d ) {
 
 	// four boxes at once
 
-	tl.hide( '#left', once - 0.3 );
-	tl.show( '#step-title', once + 0.3, { x: - 24 } );
-	tl.show( '#slots .slot', once + 0.4, { duration: 0.3, y: 16 } );
 	tl.show( '#boxes .box', once + 0.4, { duration: 0.3 } );
 	tl.pulse( `#w${ wide.id }`, once + 0.7, { amount: 1.5 } );
 
-	tl.show( '#vec', d.cue( 'GPUs are good' ), { y: 16 } );
+	// a stall for every step: half of them
+
+	tl.show( '#stalls-two', d.cue( 'Every one of those steps' ), { duration: 0.2 } );
+	tl.show( '#stalls-two .stall', d.cue( 'Every one of those steps' ), { stagger: 0.07, duration: 0.2, scale: 0.5 } );
+	tl.show( '#stalls-four', d.cue( 'so half the steps' ), { duration: 0.2 } );
+	tl.show( '#stalls-four .stall', d.cue( 'so half the steps' ), { stagger: 0.07, duration: 0.2, scale: 0.5 } );
+	tl.pulse( '#two-steps, #four-steps', d.cue( 'so half the steps' ), { amount: 1.25 } );
+	tl.show( '#half', d.cue( 'half the stalls' ), { x: - 16 } );
+
+	// the binary tree makes room for one step, looked at closely
+
+	const close = d.cue( 'GPUs are good', 0.2 );
+
+	tl.hide( '#left, #stalls', close - 0.3 );
+	tl.show( '#step-title', close + 0.1, { x: - 24 } );
+	tl.show( '#slots .slot', close + 0.2, { duration: 0.3, y: 16 } );
+
+	tl.show( '#vec', close + 0.4, { y: 16 } );
 	tl.set( '#vec-on', { opacity: 0 }, 0 );
 	tl.show( '#lanes', d.cue( 'four of the same thing' ), { duration: 0.5, y: - 30 } );
 	tl.show( '#values .value', d.cue( 'at the same time' ), { duration: 0.3, y: - 14 } );

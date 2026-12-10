@@ -1,8 +1,8 @@
-// The edge case of the clamp, a ray that runs along the side of a child, and then hoisting: the reciprocal
-// of the direction was computed at every box test, and is now computed once and carried in the traversal ray.
+// Hoisting: the reciprocal of the direction was computed at every box test, and is now computed once
+// and carried in the traversal ray.
 
-import { build, collapse, layoutTree, makeScene, nodesOf, random, ray, traceWide, view, wideChildren } from '../shared/bvh2d.js';
-import { C, SAFE, arrow, circle, group, line, path, rect, strip } from '../shared/draw.js';
+import { build, collapse, layoutTree, makeScene, nodesOf, random, ray, traceWide, wideChildren } from '../shared/bvh2d.js';
+import { C, SAFE, arrow, circle, group, line, rect, strip } from '../shared/draw.js';
 import { text } from './_leaves.js';
 
 // A number that a timeline sets, in a color.
@@ -11,55 +11,6 @@ const counter = ( x, y, id, fill ) => `<text x="${ x }" y="${ y }" class="mono" 
 export default function ( d ) {
 
 	const { tl } = d;
-
-	// ---- the edge case: the four children of a real root, and a ray along the bottom side of one of them
-
-	const scene = makeScene( { count: 14 } ), root = collapse( build( scene, { targetLeafSize: 4 } ) );
-	const v = view( SAFE.x, 190, 1100, 620 ), child = root.children[ 1 ];
-	const edgeY = child.min[ 1 ], from = v.point( [ 0.5, edgeY ] ), to = v.point( [ 12.4, edgeY ] );
-	const corner = v.point( child.min ), far = v.point( [ child.max[ 0 ], child.min[ 1 ] ] );
-
-	d.add( group( 'edge', [
-		group( 'edge-scene', [
-			scene.map( ( item ) => v.triangle( item ) ),
-			root.children.map( ( box, slot ) => box === child ? '' : v.box( box, { stroke: C.kids[ slot ], sw: 3, fill: C.kids[ slot ], 'fill-opacity': 0.06 } ) ),
-			v.box( child, { id: 'edge-child', stroke: C.kids[ 1 ], sw: 3, fill: C.kids[ 1 ], 'fill-opacity': 0.06 } ),
-		] ),
-		v.box( child, { id: 'edge-missed', stroke: C.warn, sw: 5, dash: '14 10', fill: C.warn, 'fill-opacity': 0.1 } ),
-		group( 'edge-ray', [
-			arrow( from[ 0 ], from[ 1 ], to[ 0 ], to[ 1 ], { stroke: C.bounce, sw: 5 } ),
-			circle( from[ 0 ], from[ 1 ], 9, { fill: C.bounce } ),
-		] ),
-		line( corner[ 0 ], corner[ 1 ], far[ 0 ], far[ 1 ], { id: 'edge-side', stroke: C.warn, sw: 9, opacity: 0.9 } ),
-		text( ( corner[ 0 ] + far[ 0 ] ) / 2, v.point( child.max )[ 1 ] - 18, 'can be missed', { id: 'edge-label', size: 34, weight: 900, fill: C.warn, anchor: 'middle' } ),
-		text( from[ 0 ], from[ 1 ] + 44, 'exactly along the side', { id: 'edge-along', size: 28, fill: C.bounce } ),
-
-		group( 'edge-math', [
-			text( 1270, 300, '( side − origin.y ) × 10¹⁸', { size: 34, mono: true, weight: 700 } ),
-			path( 'M 1280 322 L 1280 336 L 1596 336 L 1596 322', { stroke: C.warn, sw: 3 } ),
-			text( 1438, 378, '≈ 0', { size: 34, mono: true, weight: 900, fill: C.warn, anchor: 'middle' } ),
-			text( 1270, 446, 'not enormous: either sign', { size: 30, fill: C.dim } ),
-		] ),
-		group( 'edge-doc', [
-			circle( 1286, 560, 16, { fill: 'none', stroke: C.good, sw: 3 } ),
-			path( 'M 1278 560 L 1284 567 L 1295 553', { stroke: C.good, sw: 3.5 } ),
-			text( 1320, 571, 'documented in the code', { size: 30, weight: 700 } ),
-		] ),
-		group( 'edge-test', [
-			circle( 1286, 632, 16, { fill: 'none', stroke: C.good, sw: 3 } ),
-			path( 'M 1278 632 L 1284 639 L 1295 625', { stroke: C.good, sw: 3.5 } ),
-			text( 1320, 643, 'tested against brute force', { size: 30, weight: 700 } ),
-		] ),
-	] ) );
-
-	tl.show( '#edge-scene', 0.3 );
-	tl.show( '#edge-ray', d.cue( 'A parallel ray' ), { x: - 40 } );
-	tl.show( '#edge-along, #edge-side', d.cue( 'almost exactly' ) );
-	tl.show( '#edge-math', d.cue( 'almost exactly', 0.5 ), { y: 14 } );
-	tl.show( '#edge-missed, #edge-label', d.cue( 'can miss that child' ) );
-	tl.show( '#edge-doc', d.cue( 'documented' ), { x: 24 } );
-	tl.show( '#edge-test', d.cue( 'the tests compare' ), { x: 24 } );
-	tl.hide( '#edge', d.cue( 'The second part', - 0.2 ) );
 
 	// ---- hoisting: the same ray through the same tree, before and after
 
@@ -140,9 +91,7 @@ export default function ( d ) {
 		record.svg,
 	] ) );
 
-	const start = d.cue( 'The second part' );
-
-	tl.show( '#hoist', start + 0.1 );
+	tl.show( '#hoist', d.cue( 'The second part', 0.1 ) );
 	tl.show( '#new', d.cue( 'Now it', - 0.2 ) );
 	tl.show( '#old-tree .div', d.cue( 'recomputed' ), { duration: 0.01 } );
 	tl.set( '#old-tree .div', { opacity: 0 }, d.cue( 'recomputed' ) );

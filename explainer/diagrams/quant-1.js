@@ -1,8 +1,9 @@
-// Four float boxes do not fit in a node. So the boxes go onto a grid: an origin, a step per axis,
+// Four float boxes do not fit in a node. The trade: a little arithmetic for less memory. So the boxes go onto a grid: an origin, a step per axis,
 // and 8 bits a side, rounded outward. The grid is drawn 16 times coarser than the real one, to be seen.
 
 import { build, collapse, hitBox, hitTriangle, makeScene, pointAt, ray } from '../shared/bvh2d.js';
 import { C, SAFE, circle, group, line, polygon, rect, strip } from '../shared/draw.js';
+import { key, thread } from './_gpu.js';
 import { text } from './_node.js';
 
 export default function ( d ) {
@@ -35,6 +36,43 @@ export default function ( d ) {
 
 	d.add( group( 'total', [
 		text( SAFE.cx, 760, '96 bytes', { size: 110, weight: 900, fill: C.warn, anchor: 'middle', mono: true } ),
+	] ) );
+
+	// the trade: a thread that waits for big nodes, and one that works a little more and waits less.
+	// Below them the same cache, which holds more of the smaller nodes: 96 bytes against 64, to scale.
+
+	const TX = 420, TW = SAFE.right - TX - 280, WAIT = ( TW - 160 ) / 3;
+	const slow = thread( TX, 330, 64, 3, 40, WAIT, { id: 'slow', label: 'wait' } );
+	const quick = thread( TX, 440, 64, 3, 80, WAIT / 2, { id: 'quick', label: 'wait' } );
+	const held = ( y, count, fill ) => Array.from( { length: count }, ( _, i ) => rect( TX + i * TW / count + 4, y, TW / count - 8, 64, { fill, 'fill-opacity': 0.2, stroke: fill, sw: 2.5, rx: 6 } ) );
+
+	d.add( text( SAFE.x, 230, 'Trade arithmetic for memory', { id: 'head-t', size: 52, weight: 900 } ) );
+
+	d.add( group( 'trade', [
+		group( 'trade-slow', [
+			text( TX, 300, 'one thread, over time', { size: 26, fill: C.dim } ),
+			key( SAFE.right - 250, 300, C.good, 'work' ), key( SAFE.right - 120, 300, C.warn, 'wait', { idle: true } ),
+			text( SAFE.x, 372, 'float boxes', { size: 30, weight: 700 } ),
+			slow.svg,
+		] ),
+		group( 'trade-quick', [
+			text( SAFE.x, 482, 'compressed', { size: 30, weight: 700, fill: C.good } ),
+			quick.svg,
+		] ),
+		text( TX + quick.w + 28, 482, 'more work, less waiting', { id: 'trade-note', size: 30, weight: 700, fill: C.good } ),
+		group( 'trade-cache', [
+			text( TX, 590, 'the cache', { size: 26, fill: C.dim } ),
+			text( SAFE.x, 652, 'float boxes', { size: 30, weight: 700 } ),
+			text( SAFE.x, 742, 'compressed', { size: 30, weight: 700, fill: C.good } ),
+			rect( TX - 6, 604, TW + 12, 166, { fill: C.panel, stroke: C.edge, sw: 2, rx: 10 } ),
+			held( 610, 4, C.dim ),
+			group( 'trade-more', held( 700, 6, C.good ) ),
+			text( TX + TW + 28, 742, 'more tree fits', { id: 'trade-fits', size: 30, weight: 700, fill: C.good } ),
+		] ),
+		group( 'source', [
+			rect( SAFE.x, 814, 452, 56, { fill: C.panel, stroke: C.edge, sw: 2, rx: 28 } ),
+			text( SAFE.x + 226, 851, 'Ylitie, Karras, Laine · 2017', { size: 26, fill: C.dim, anchor: 'middle' } ),
+		] ),
 	] ) );
 
 	// 2. a real wide node on its grid
@@ -152,12 +190,23 @@ export default function ( d ) {
 	tl.show( '#over', d.cue( '96 bytes' ) );
 	tl.show( '#total', d.cue( '96 bytes' ), { scale: 0.7 } );
 
-	const swap = d.cue( 'So the next trick' );
+	const trade = d.cue( 'This is the trade', - 0.3 ), swap = d.cue( 'Each node stores', - 0.4 );
 
-	tl.hide( '#head-a, #floats, #budget, #over, #total', swap );
-	tl.show( '#head-b', swap + 0.4, { x: - 24 } );
-	tl.show( '#tris', swap + 0.4 );
-	tl.show( '#real .rb', swap + 0.7, { stagger: 0.12 } );
+	tl.hide( '#head-a, #floats, #budget, #over, #total', trade );
+	tl.show( '#head-t', trade + 0.4, { x: - 24 } );
+	tl.show( '#source', d.cue( 'Ylitie paper', - 0.2 ), { y: 12 } );
+	tl.show( '#trade-slow', d.cue( 'a GPU has arithmetic' ), { x: - 20 } );
+	tl.pulse( '#slow .wait', d.cue( 'memory is what it waits', 0.3 ), { amount: 1.06 } );
+	tl.show( '#trade-quick', d.cue( 'So spend a little' ), { x: - 20 } );
+	tl.show( '#trade-note', d.cue( 'to move less memory' ), { x: - 16 } );
+	tl.show( '#trade-cache', d.cue( 'and more of the tree', - 0.2 ), { y: 16 } );
+	tl.show( '#trade-more rect', d.cue( 'and more of the tree', 0.2 ), { stagger: 0.08, scale: 0.6 } );
+	tl.show( '#trade-fits', d.cue( 'stays in the cache' ), { x: - 16 } );
+
+	tl.hide( '#head-t, #trade', swap );
+	tl.show( '#head-b', swap + 0.3, { x: - 24 } );
+	tl.show( '#tris', swap + 0.3 );
+	tl.show( '#real .rb', swap + 0.4, { stagger: 0.08 } );
 
 	tl.show( '#origin', d.cue( 'one origin' ), { scale: 0.3 } );
 	tl.show( '#n-origin', d.cue( 'one origin' ), { x: - 20 } );

@@ -1,7 +1,7 @@
 // The node before and after, to the same scale: 64 bytes that held two children hold four.
 // And the buffer of them: nodes of the same size, a fifth as many.
 
-import { C, SAFE, group, rect, strip } from '../shared/draw.js';
+import { C, SAFE, group, path, rect, strip } from '../shared/draw.js';
 import { NEW_NODE, OLD_NODE, text } from './_node.js';
 
 export default function ( d ) {
@@ -33,6 +33,14 @@ export default function ( d ) {
 
 	d.add( group( 'chips', chips ) );
 
+	// the whole record is inside one cache line, so it is one fetch
+
+	d.add( group( 'line', [
+		path( `M ${ SAFE.x + 3 } 714 V 730 H ${ SAFE.right - 3 } V 714`, { stroke: C.sun, sw: 3 } ),
+		rect( SAFE.cx - 280, 712, 560, 36, { fill: C.ground } ),
+		text( SAFE.cx, 740, 'inside one cache line · one fetch', { size: 30, weight: 700, anchor: 'middle', fill: C.sun } ),
+	] ) );
+
 	// the buffer: a mark for every so many nodes, each as large as before
 
 	const BX = 384, CELL = 24, cells = ( count, y, fill ) => Array.from( { length: count }, ( _, i ) => rect( BX + i * CELL, y, CELL - 5, 42, { cls: 'cell', fill, 'fill-opacity': 0.3, stroke: fill, sw: 2, rx: 3 } ) );
@@ -50,6 +58,9 @@ export default function ( d ) {
 	tl.show( '#chips rect', d.cue( 'four children', 0.4 ), { stagger: 0.015 } );
 	tl.pulse( '#old-row .size, #new-row .size', d.cue( 'same 64 bytes' ), { amount: 1.25 } );
 	tl.pulse( '#old-f0, #old-f1', d.cue( 'used to hold two' ), { amount: 1.03 } );
+
+	tl.pulse( '#new-row .size', d.cue( 'That size matters' ), { amount: 1.25 } );
+	tl.show( '#line', d.cue( 'sits inside one cache line', - 0.2 ), { y: - 12 } );
 
 	tl.show( '#buffer', d.cue( 'And there are' ), { x: - 24 } );
 	tl.show( '#buf-old .cell', d.cue( 'And there are' ), { stagger: 0.012, duration: 0.2 } );
