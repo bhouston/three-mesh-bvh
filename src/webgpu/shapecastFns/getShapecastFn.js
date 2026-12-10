@@ -344,7 +344,14 @@ export function getShapecastFn( bvhData, options ) {
 				${ limit.test }
 				${ limit.ifKept } {
 
-					current = ${ getChild }( ${ nodes }[ entry >> 8u ], ( entry >> 2u ) & 3u );
+					// read the two words of the child rather than its whole node
+					let parent = entry >> 8u;
+					let ci = ( entry >> 2u ) & 3u;
+					let low = ${ nodes }[ parent ].childLow[ ci ];
+					let high = ( ${ nodes }[ parent ].childHigh[ ci >> 1u ] >> ( 16u * ( ci & 1u ) ) ) & 0xffffu;
+					let kind = high >> 14u;
+					let indexBits = select( 28u, 24u, kind == 3u );
+					current = vec2u( low & ( ( 1u << indexBits ) - 1u ), ( kind << 30u ) | ( ( high & 0x3fffu ) << ( 32u - indexBits ) ) | ( low >> indexBits ) );
 
 				}
 
