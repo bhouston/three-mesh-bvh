@@ -4,6 +4,8 @@ import { storage, instanceIndex } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshBVH, SAH } from '/src/index.js';
 import * as lib from '/src/webgpu/index.js';
+import { getRaycastFirstHitFn } from '/src/webgpu/shapecastFns/getRaycastFirstHitFn.js';
+import { getRaycastAnyHitFn } from '/src/webgpu/shapecastFns/getRaycastAnyHitFn.js';
 
 // rays traced per dispatch and dispatches per completion fence. The batch is large enough that
 // waiting on the fence is a negligible share of the time of the fastest queries.
@@ -172,7 +174,7 @@ function makeRays( kind, box, eye, camera ) {
 
 // Ray hits include normals for generating secondary rays. Point queries write the closest
 // position and distance. Both use a distance of -1 for a miss. Shadows write an occlusion flag.
-function makeKernel( data, rays, kind ) {
+function makeKernel( data, rays, kind, fns = data.fns ) {
 
 	const { wgslTagFn, wgslTagCode, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct } = lib;
 	const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
@@ -198,10 +200,10 @@ function makeKernel( data, rays, kind ) {
 				ray.maxDist = a.w;
 
 				${ isShadow ? wgslTagCode`
-					${ output }[ id ] = select( 0u, 1u, ${ data.fns.raycastAnyHit }( ray ) );
+					${ output }[ id ] = select( 0u, 1u, ${ fns.raycastAnyHit }( ray ) );
 				` : wgslTagCode`
 					var hit: ${ rayIntersectionResultStruct };
-					${ data.fns.raycastFirstHit }( ray, &hit );
+					${ fns.raycastFirstHit }( ray, &hit );
 					${ output }[ id * 2u ] = vec4f( hit.normal, select( - 1.0, hit.dist, hit.didHit ) );
 					${ output }[ id * 2u + 1u ] = vec4f( hit.barycoord, hit.side );
 				` }
@@ -230,7 +232,7 @@ function buildMeshBVHs( root, targetLeafSize ) {
 
 }
 
-window.run = async ( { duration = 5, rounds = 2, model, scenes, targetLeafSize, inlineTriangles = true } = {} ) => {
+window.run = async ( { duration = 5, rounds = 2, model, scenes, targetLeafSize, inlineTriangles = true, variants = [ 'base' ], queries = QUERIES } = {} ) => {
 
 	// a glTF file is a scene of its own, as the generated scenes lack the large and thin triangles
 	// of real models
@@ -246,6 +248,22 @@ window.run = async ( { duration = 5, rounds = 2, model, scenes, targetLeafSize, 
 
 	// use the logged adapter's device so the results are of that adapter
 	const device = await adapter.requestDevice();
+	const createShaderModule = device.createShaderModule.bind( device );
+	const seen = new Set();
+	device.createShaderModule = descriptor => {
+
+		const code = descriptor.code;
+		const key = [ /bvh_closestHit/.test( code ), /=\s*bvh_rayTriangleDistance\s*\(/.test( code ), /localDirection/.test( code ), /AnyHit/.test( code ) ].join();
+		if ( /bvh_Raycast/.test( code ) && ! seen.has( key ) ) {
+
+			seen.add( key );
+			console.log( `shader [${ globalThis.BVH_VARIANT }]: closestHit var, triangle fn call, post-loop retest, any hit = ${ key }` );
+
+		}
+
+		return createShaderModule( descriptor );
+
+	};
 	const renderer = new WebGPURenderer( { device } );
 	await renderer.init();
 
@@ -276,62 +294,102 @@ window.run = async ( { duration = 5, rounds = 2, model, scenes, targetLeafSize, 
 		await data.update();
 		const buildMs = performance.now() - start;
 
-		for ( const query of QUERIES ) {
+		for ( const query of queries ) {
 
-			// compile, and read back the results to count the hits and feed the camera hits to the other kinds
+			// compile each variant, read back the results and compare them with those of the first
 			const rays = makeRays( query, box, sceneEye, camera );
-			const { kernel, outputAttribute, resultStride } = makeKernel( data, rays, query );
-			await renderer.computeAsync( kernel );
-			const buffer = await renderer.getArrayBufferAsync( outputAttribute );
 			const isShadow = query === 'ray-shadow';
-			const results = isShadow ? new Uint32Array( buffer ) : new Float32Array( buffer );
-			if ( query === 'ray-camera' ) camera = { rays, results };
+			const kernels = [];
+			let first = null;
+			for ( const variant of variants ) {
 
-			const hitOffset = isShadow ? 0 : 3;
-			const hitThreshold = isShadow ? 1 : 0;
-			let hits = 0;
-			for ( let i = 0; i < RAY_COUNT; i ++ ) {
+				globalThis.BVH_VARIANT = variant;
+				const fns = POINT_QUERIES.includes( query ) ? data.fns : { raycastFirstHit: getRaycastFirstHitFn( data ), raycastAnyHit: getRaycastAnyHitFn( data ) };
+				const { kernel, outputAttribute, resultStride } = makeKernel( data, rays, query, fns );
+				await renderer.computeAsync( kernel );
+				const buffer = await renderer.getArrayBufferAsync( outputAttribute );
+				const results = isShadow ? new Uint32Array( buffer.slice( 0 ) ) : new Float32Array( buffer.slice( 0 ) );
+				kernels.push( kernel );
+				if ( query === 'ray-camera' && ! camera ) camera = { rays, results };
 
-				if ( results[ resultStride * i + hitOffset ] >= hitThreshold ) hits ++;
+				const hitOffset = isShadow ? 0 : 3;
+				const hitThreshold = isShadow ? 1 : 0;
+				let hits = 0;
+				for ( let i = 0; i < RAY_COUNT; i ++ ) {
+
+					if ( results[ resultStride * i + hitOffset ] >= hitThreshold ) hits ++;
+
+				}
+
+				// bitwise differences and the largest absolute difference from the first variant
+				let differing = 0, maxDiff = 0; const hist = {};
+				if ( first ) {
+
+					const a = new Uint32Array( first.buffer ), b = new Uint32Array( results.buffer );
+					for ( let i = 0; i < a.length; i ++ ) {
+
+						if ( a[ i ] !== b[ i ] ) {
+
+							differing ++;
+							const d = Math.abs( first[ i ] - results[ i ] );
+							maxDiff = Math.max( maxDiff, d );
+							const k = `slot${ i % 8 } 1e${ Math.ceil( Math.log10( d ) ) }`;
+							hist[ k ] = ( hist[ k ] || 0 ) + 1;
+
+						}
+
+					}
+
+				} else first = results;
+
+				console.log( `${ scene } ${ query } ${ variant }: ${ hits } / ${ RAY_COUNT } queries hit, ${ differing } / ${ results.length } values differ from ${ variants[ 0 ] }, max abs diff ${ maxDiff } ${ JSON.stringify( hist ) }` );
 
 			}
 
-			console.log( `${ scene } ${ query }: ${ hits } / ${ RAY_COUNT } queries hit` );
-
-			// Run for a fixed time per round and count the dispatches the GPU has completed.
-			const mqueries = [];
+			// Run for a fixed time per round and count the dispatches the GPU has completed, one
+			// variant after another within each round.
+			const mqueries = variants.map( () => [] );
 			for ( let round = 0; round < rounds; round ++ ) {
 
-				for ( let i = 0; i < WARMUP_BATCHES * BATCH_SIZE; i ++ ) renderer.compute( kernel );
-				await queue.onSubmittedWorkDone();
+				for ( let vi = 0; vi < variants.length; vi ++ ) {
 
-				const start = performance.now();
-				let end = start;
-				let completed = 0;
-				do {
-
-					for ( let i = 0; i < BATCH_SIZE; i ++ ) renderer.compute( kernel );
+					const kernel = kernels[ vi ];
+					for ( let i = 0; i < WARMUP_BATCHES * BATCH_SIZE; i ++ ) renderer.compute( kernel );
 					await queue.onSubmittedWorkDone();
-					completed += BATCH_SIZE;
-					end = performance.now();
 
-				} while ( end - start < duration * 1000 );
+					const start = performance.now();
+					let end = start;
+					let completed = 0;
+					do {
 
-				const trial = { scene, query, round, completed, seconds: ( end - start ) / 1000 };
-				trial.mqueries = completed * RAY_COUNT / trial.seconds / 1e6;
-				mqueries.push( trial.mqueries );
-				trials.push( trial );
-				console.log( JSON.stringify( trial ) );
+						for ( let i = 0; i < BATCH_SIZE; i ++ ) renderer.compute( kernel );
+						await queue.onSubmittedWorkDone();
+						completed += BATCH_SIZE;
+						end = performance.now();
+
+					} while ( end - start < duration * 1000 );
+
+					const trial = { scene, query, variant: variants[ vi ], round, completed, seconds: ( end - start ) / 1000 };
+					trial.mqueries = completed * RAY_COUNT / trial.seconds / 1e6;
+					mqueries[ vi ].push( trial.mqueries );
+					trials.push( trial );
+					console.log( JSON.stringify( trial ) );
+
+				}
 
 			}
 
 			// the spread is half of the range between rounds relative to the mean, as an estimate of the noise
-			const mean = mqueries.reduce( ( a, b ) => a + b ) / mqueries.length;
-			summary.push( {
-				scene,
-				query,
-				mqueries: mean,
-				spread: ( Math.max( ...mqueries ) - Math.min( ...mqueries ) ) / 2 / mean,
+			variants.forEach( ( variant, vi ) => {
+
+				const mean = mqueries[ vi ].reduce( ( a, b ) => a + b ) / mqueries[ vi ].length;
+				summary.push( {
+					scene,
+					query: query + ' ' + variant,
+					mqueries: mean,
+					spread: ( Math.max( ...mqueries[ vi ] ) - Math.min( ...mqueries[ vi ] ) ) / 2 / mean,
+				} );
+
 			} );
 
 		}

@@ -1,5 +1,5 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
-import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
+import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 import { rayNodeDistance, rayTriangleDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
@@ -40,8 +40,14 @@ export function getRaycastAnyHitFn( bvhData ) {
 					let edge1 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
 					let edge2 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
 					let a = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz );
+					${ globalThis.BVH_VARIANT === 'fncall' ? wgslTagCode/* wgsl */`
+					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, edge1, edge2, a );
+					let t = hit.x;
+					if ( hit.w != 0.0 && t >= 0.0 && t * ray.distScale < ray.maxDist ) {
+					` : wgslTagCode/* wgsl */`
 					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
 					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && t * ray.distScale < ray.maxDist ) {
+					` }
 
 						return ${ STOP_TRAVERSAL }u;
 

@@ -69,6 +69,8 @@ const args = yargs( hideBin( process.argv ) )
 			default: true,
 			describe: 'Store triangles inline, where BVHComputeData supports it',
 		},
+		variants: { type: 'string', requiresArg: true, default: 'base', coerce: value => value.split( ',' ) },
+		queries: { type: 'string', requiresArg: true, coerce: value => value.split( ',' ) },
 		targetLeafSize: {
 			type: 'number',
 			requiresArg: true,
@@ -112,6 +114,8 @@ async function main() {
 			model: args.model && '/@fs/' + resolve( args.model ),
 			targetLeafSize: args.targetLeafSize,
 			inlineTriangles: args.inlineTriangles,
+			variants: args.variants,
+			queries: args.queries,
 		} );
 		result.head = execFileSync( GIT, [ 'rev-parse', 'HEAD' ], { encoding: 'utf8' } ).trim();
 		result.browser = await browser.version();
