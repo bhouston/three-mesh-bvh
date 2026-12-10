@@ -108,6 +108,7 @@ export function getShapecastFn( bvhData, options ) {
 		intersectsBoundsFn = null,
 		boundsDistanceFn = null,
 		nodeDistanceFn = null,
+		distanceLimit = null,
 		intersectRangeFn,
 		transformShapeFn = null,
 		transformResultFn = null,
@@ -173,6 +174,55 @@ export function getShapecastFn( bvhData, options ) {
 
 	}
 
+	// A stack entry holds the node index and the indices of the children still to traverse. With
+	// "distanceLimit" it holds their sort keys instead, so a child that the limit has since passed
+	// is dropped along with the farther ones after it, without fetching its node.
+	let pushSnippet, popSnippet;
+	if ( distanceLimit ) {
+
+		pushSnippet = 'stack[ pointer ] = vec4u( current.x, sorted.yzw );';
+		popSnippet = wgslTagCode/* wgsl */`
+			let entry = stack[ pointer ];
+			skip = bitcast<f32>( entry.y & 0xfffffffcu ) >= ${ distanceLimit };
+			if ( skip || entry.z == 0xffffffffu ) {
+
+				pointer = pointer - 1;
+
+			} else {
+
+				stack[ pointer ] = vec4u( entry.xzw, 0xffffffffu );
+
+			}
+
+			if ( ! skip ) {
+
+				current = ${ getChild }( ${ nodes }[ entry.x ], entry.y & 3u );
+
+			}
+		`;
+
+	} else {
+
+		pushSnippet = /* wgsl */`
+			let others = sorted.yzw & vec3u( 3u );
+			stack[ pointer ] = ( current.x << 8u ) | ( others.z << 6u ) | ( others.y << 4u ) | ( others.x << 2u ) | ( count - 2u );
+		`;
+		popSnippet = wgslTagCode/* wgsl */`
+			let entry = stack[ pointer ];
+			current = ${ getChild }( ${ nodes }[ entry >> 8u ], ( entry >> 2u ) & 3u );
+			if ( ( entry & 3u ) == 0u ) {
+
+				pointer = pointer - 1;
+
+			} else {
+
+				stack[ pointer ] = ( entry & 0xffffff00u ) | ( ( entry >> 2u ) & 0x3cu ) | ( ( entry & 3u ) - 1u );
+
+			}
+		`;
+
+	}
+
 	// The TLAS and per-cluster BLAS are traversed with a single shared stack and loop. A thread
 	// inside a cluster's BLAS ( using its transformed localShape ) and a thread still in the TLAS
 	// run the same loop body, keeping SIMD lanes converged instead of recursing into a separate
@@ -191,7 +241,8 @@ export function getShapecastFn( bvhData, options ) {
 			var isTLAS = true;
 			var current = vec2u( 0u );
 			var pointer: i32 = - 1;
-			var stack: array<u32, ${ BVH_STACK_DEPTH }>;
+			var stack: array<${ distanceLimit ? 'vec4u' : 'u32' }, ${ BVH_STACK_DEPTH }>;
+			var skip = false;
 
 			var blasDidHit: bool = false;
 			var objectIndex: u32 = 0;
@@ -205,6 +256,7 @@ export function getShapecastFn( bvhData, options ) {
 			loop {
 
 				let isLeaf = current.y >= ${ LEAF_FLAG }u;
+				${ distanceLimit ? 'if ( skip ) {} else' : '' }
 				if ( ! isLeaf ) {
 
 					// test every child here
@@ -227,9 +279,8 @@ export function getShapecastFn( bvhData, options ) {
 
 						if ( count > 1u ) {
 
-							let others = sorted.yzw & vec3u( 3u );
 							pointer = pointer + 1;
-							stack[ pointer ] = ( current.x << 8u ) | ( others.z << 6u ) | ( others.y << 4u ) | ( others.x << 2u ) | ( count - 2u );
+							${ pushSnippet }
 
 						}
 
@@ -316,17 +367,7 @@ export function getShapecastFn( bvhData, options ) {
 				}
 
 				// take the next nearest child of the node on top of the stack
-				let entry = stack[ pointer ];
-				current = ${ getChild }( ${ nodes }[ entry >> 8u ], ( entry >> 2u ) & 3u );
-				if ( ( entry & 3u ) == 0u ) {
-
-					pointer = pointer - 1;
-
-				} else {
-
-					stack[ pointer ] = ( entry & 0xffffff00u ) | ( ( entry >> 2u ) & 0x3cu ) | ( ( entry & 3u ) - 1u );
-
-				}
+				${ popSnippet }
 
 			}
 
