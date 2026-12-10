@@ -16,7 +16,7 @@ export const closestPointToTriangle = wgslTagFn/* wgsl */`
 		v2: vec3f
 	) -> vec3f {
 
-		// Voronoi region tests from "Real-Time Collision Detection", matching Triangle.closestPointToPoint
+		// Voronoi region tests from Ericson's "Real-Time Collision Detection" (section 5.1.5), matching Triangle.closestPointToPoint
 		let ab = v1 - v0;
 		let ac = v2 - v0;
 
