@@ -1,5 +1,6 @@
 import puppeteer from 'puppeteer';
 import { createServer } from 'vite';
+import { generateClosestPointToTriangleCases, getClosestPointToTriangleErrors } from './utils.js';
 
 // Opt in with BVH_WEBGPU_TESTS=1 npm test -- test/WebGPU.Shapecast.test.js.
 // These tests require a real hardware adapter, with no software fallback.
@@ -140,6 +141,18 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 		expect( distA ).toBeCloseTo( 4.5, 5 );
 		expect( distB ).toBeCloseTo( 4, 5 );
 		expect( [ matchA, xA, zA, matchB, xB, zB ] ).toEqual( [ 1, 0.5, 0.5, 1, 1, 1 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'matches the CPU closestPointToTriangle result for acute and obtuse triangles', async () => {
+
+		const cases = generateClosestPointToTriangleCases();
+		const barycoords = await page.evaluate( c => window.testClosestPointToTriangle( c ), cases );
+		const maxErrors = getClosestPointToTriangleErrors( cases, barycoords );
+		// f32 rounding reaches 1e-5 on the thinnest triangles, which have a 4 degree corner
+		expect( maxErrors.point ).toBeLessThan( 1e-4 );
+		expect( maxErrors.barycoord ).toBeLessThan( 1e-4 );
 		expect( errors ).toEqual( [] );
 
 	} );
