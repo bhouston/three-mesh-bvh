@@ -26,31 +26,17 @@ export const closestPointToTriangle = wgslTagFn/* wgsl */`
 		let nor = cross( v10, v02 );
 		let q = cross( nor, p0 );
 		let d = 1.0 / dot( nor, nor );
-		var u = d * dot( q, v02 );
-		var v = d * dot( q, v10 );
-		var w = 1.0 - u - v;
+		let u = d * dot( q, v02 );
+		let v = d * dot( q, v10 );
+		let w = 1.0 - u - v;
 
-		if ( u < 0.0 ) {
-
-			w = clamp( dot( p2, v02 ) / dot( v02, v02 ), 0.0, 1.0 );
-			u = 0.0;
-			v = 1.0 - w;
-
-		} else if ( v < 0.0 ) {
-
-			u = clamp( dot( p0, v10 ) / dot( v10, v10 ), 0.0, 1.0 );
-			v = 0.0;
-			w = 1.0 - u;
-
-		} else if ( w < 0.0 ) {
-
-			v = clamp( dot( p1, v21 ) / dot( v21, v21 ), 0.0, 1.0 );
-			w = 0.0;
-			u = 1.0 - v;
-
-		}
-
-		return vec3f( w, u, v );
+		// the point is outside of the first edge with a negative barycoord, and closest to that edge
+		let tu = clamp( dot( p2, v02 ) / dot( v02, v02 ), 0.0, 1.0 );
+		let tv = clamp( dot( p0, v10 ) / dot( v10, v10 ), 0.0, 1.0 );
+		let tw = clamp( dot( p1, v21 ) / dot( v21, v21 ), 0.0, 1.0 );
+		let onW = select( vec3f( w, u, v ), vec3f( 0.0, 1.0 - tw, tw ), w < 0.0 );
+		let onV = select( onW, vec3f( 1.0 - tv, tv, 0.0 ), v < 0.0 );
+		return select( onV, vec3f( tu, 0.0, 1.0 - tu ), u < 0.0 );
 
 	}
 `;
