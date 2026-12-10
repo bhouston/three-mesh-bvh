@@ -91,7 +91,11 @@ export class Timeline {
 	// Counts the number in an element from `from` to `to`. `step` is what it is rounded to.
 	count( selector, at, from, to, { duration = 1, step = 1, ease = 'power1.out' } = {} ) {
 
-		return this.fromTo( selector, { textContent: from }, { textContent: to, duration, ease, snap: { textContent: step } }, at );
+		// only the first count of an element sets its number before its time
+		const key = 'count ' + this.select( selector ), first = ! this.shown.has( key );
+
+		this.shown.add( key );
+		return this.fromTo( selector, { textContent: from }, { textContent: to, duration, ease, snap: { textContent: step }, immediateRender: first }, at );
 
 	}
 
