@@ -38,6 +38,15 @@ export default [
 		},
 	},
 
+	// the explainer tools are scripts for a recent Node
+	{
+		name: 'explainer rules',
+		files: [ 'explainer/**/*.js' ],
+		languageOptions: {
+			ecmaVersion: 2022,
+		},
+	},
+
 	// ts recommended
 	...tseslint.configs.recommended.map( config => ( {
 		...config,
